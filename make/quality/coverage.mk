@@ -4,7 +4,7 @@
 
 ## Requires `cargo install cargo-llvm-cov`. Writes `coverage/lcov.info` (CI / Codecov).
 ## demo hosts are workspace-excluded; regex keeps accidental paths out of lcov.
-COVERAGE_IGNORE := demo-leptos/|demo-tauri/
+COVERAGE_IGNORE := demo-leptos/|demo-gpui/|demo-tauri/
 
 coverage:
 	cd $(ROOT) && mkdir -p coverage && RUSTUP_TOOLCHAIN=stable $(CARGO) llvm-cov --workspace --locked --lcov \
@@ -26,5 +26,5 @@ coverage-html:
 ## Requires `cargo install cargo-tarpaulin`.
 tarpaulin:
 	cd $(ROOT) && mkdir -p coverage/tarpaulin && $(CARGO) tarpaulin --workspace --locked \
-		--exclude-files 'demo-leptos/*' 'demo-tauri/*' \
+		--exclude-files 'demo-leptos/*' 'demo-gpui/*' 'demo-tauri/*' \
 		--out Html --out Xml --output-dir coverage/tarpaulin

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use rangular_aot::HeadComponentAdapter;
+use rangular_aot::{Backend, HeadComponentAdapter};
 
 /// Build inputs and output locations for [`crate::build`].
 ///
@@ -33,6 +33,7 @@ pub struct Config {
     pub(crate) head: Option<PathBuf>,
     pub(crate) body: Option<PathBuf>,
     pub(crate) head_adapter: Option<HeadComponentAdapter>,
+    pub(crate) backend: Backend,
 }
 
 impl Config {
@@ -68,7 +69,15 @@ impl Config {
             head: None,
             body: None,
             head_adapter: None,
+            backend: Backend::Leptos,
         }
+    }
+
+    /// Select the AOT UI backend (`Leptos` by default, or `Gpui`).
+    #[must_use]
+    pub const fn backend(mut self, backend: Backend) -> Self {
+        self.backend = backend;
+        self
     }
 
     /// Set a global SCSS file to prepend to the generated stylesheet.
@@ -221,6 +230,14 @@ mod tests {
         assert_eq!(configured.head, None);
         assert_eq!(configured.body, None);
         assert_eq!(configured.head_adapter, None);
+        assert_eq!(configured.backend, rangular_aot::Backend::Leptos);
+    }
+
+    #[test]
+    fn stores_gpui_backend() {
+        let config =
+            Config::new("components", "style/generated.css").backend(rangular_aot::Backend::Gpui);
+        assert_eq!(config.backend, rangular_aot::Backend::Gpui);
     }
 
     #[test]

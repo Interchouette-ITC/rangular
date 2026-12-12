@@ -218,7 +218,13 @@ fn handles_components_without_scss_in_the_compiler_helper() {
     .unwrap();
     let components = discover(&temp.path().join("components"), false).unwrap();
     let mut css = String::new();
-    let output = compile_components(&components, temp.path(), &mut css).unwrap();
+    let output = compile_components(
+        &components,
+        temp.path(),
+        &mut css,
+        rangular_aot::Backend::Leptos,
+    )
+    .unwrap();
     assert_eq!(output.len(), 1);
     assert_eq!(css, "");
 }

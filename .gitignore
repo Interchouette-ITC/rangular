@@ -6,6 +6,7 @@ fuzz/corpus/
 fuzz/artifacts/
 /demo-leptos/dist/
 /demo-leptos/target/
+/demo-gpui/target/
 /demo-tauri/src/target/
 **/*.rs.bk
 *.pdb

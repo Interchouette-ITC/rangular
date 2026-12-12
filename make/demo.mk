@@ -1,9 +1,11 @@
-# Demo Leptos (CSR / wasm, Trunk) and demo Tauri (desktop webview).
+# Demo Leptos (CSR / wasm, Trunk), demo GPUI (native), and demo Tauri (desktop webview).
 
 .PHONY: demo demo-leptos demo-build demo-leptos-build demo-check demo-leptos-check \
+	demo-gpui demo-gpui-build demo-gpui-check \
 	demo-desktop demo-tauri demo-desktop-build demo-tauri-build
 
 DEMO_LEPTOS := $(ROOT)/demo-leptos
+DEMO_GPUI := $(ROOT)/demo-gpui
 DEMO_TAURI := $(ROOT)/demo-tauri/src
 TRUNK := env -u NO_COLOR $(HOME)/.cargo/bin/trunk
 DEMO_PORT ?= 4180
@@ -21,6 +23,15 @@ demo-build demo-leptos-build:
 
 demo-check demo-leptos-check: format-check
 	cd $(DEMO_LEPTOS) && $(CARGO) clippy --target wasm32-unknown-unknown --all-targets -- $(CLIPPY_FLAGS)
+
+demo-gpui:
+	cd $(DEMO_GPUI) && $(CARGO) run --release
+
+demo-gpui-build:
+	cd $(DEMO_GPUI) && $(CARGO) build --release
+
+demo-gpui-check: format-check
+	cd $(DEMO_GPUI) && $(CARGO) clippy --all-targets -- $(CLIPPY_FLAGS)
 
 demo-desktop demo-tauri:
 	@if pgrep -f 'rangular-demo-tauri' >/dev/null 2>&1; then \

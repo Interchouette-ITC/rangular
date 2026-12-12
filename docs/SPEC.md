@@ -11,11 +11,12 @@ releases may remove or rename supported constructs only with a migration note.
 | In scope                                                                                                                             | Out of scope (v0.1)                     |
 | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
 | Web DOM via Leptos CSR, SSR, and hydration                                                                                           | Full Angular framework                  |
+| Native GPU UI via GPUI AOT backend (same templates + Host; see [`GPUI.md`](GPUI.md))                                                  | Full CSSOM / document / SSR on GPUI     |
 | External `.html` templates                                                                                                           | Markup inside Rust controllers          |
-| Component `.scss` (compiled then encapsulated)                                                                                       | Full Angular forms / NgModel            |
-| AOT (production default)                                                                                                             | i18n, NgModule, Angular DI              |
+| Component `.scss` (Leptos: CSSOM; GPUI: StyleRefinement bridge)                                                                       | Full Angular forms / NgModel            |
+| AOT (production default; backend Leptos or GPUI)                                                                                     | i18n, NgModule, Angular DI              |
 | Runtime interpreter (tests/tooling)                                                                                                  | Claiming runtime as the production path |
-| Fixture-driven growth                                                                                                                | Native desktop GUI toolkits             |
+| Fixture-driven growth                                                                                                                | Other toolkits (Dioxus, egui, iced)     |
 | Default + named `<rg-content>` (and Angular `<ng-content>` alias), `EventPayload`, Input/Output, pipes, banana, `ng-template` outlet | Silent ignore of unknown syntax         |
 
 ## Server rendering and hydration
@@ -60,9 +61,11 @@ the completed HTTP response (for runtime SSR); it must preserve hydration
 markers and whitespace that affects rendered text.
 
 **Desktop shells with a webview** (for example Tauri) are still the web path:
-the UI is Leptos CSR / wasm inside the webview. They are **not** a separate
-native-widget target. For Angular-style **native** desktop GUIs, see external
-projects such as Angust; they are outside this contract.
+the UI is Leptos CSR / wasm inside the webview.
+
+**Native GPU UI** uses the GPUI AOT backend (`Backend::Gpui`): same Angular-subset
+templates and `Host` controllers, different emitter and `GpuiHost` glue. Document
+head templates, SSR, and hydration remain Leptos-only. Details: [`GPUI.md`](GPUI.md).
 
 ## Authoring model
 

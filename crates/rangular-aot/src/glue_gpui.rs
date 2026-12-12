@@ -1,0 +1,377 @@
+//! GPUI host handle for AOT-generated native views.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use rangular_expr::{Expr, Host, PipeRegistry, Value, eval_with_pipes};
+use rangular_host::{EventPayload, LoopScope, for_implicit_value};
+
+/// Host handle for AOT-generated GPUI views.
+///
+/// Unlike [`crate::HostCell`], this type does not wrap Leptos `Send` helpers.
+/// Clone is cheap (`Rc`); event handlers capture clones and call
+/// [`Self::bound_entity_id`] so the owning GPUI entity can `notify`.
+pub struct GpuiHost<H: Host> {
+    host: Rc<RefCell<H>>,
+    pipes: Arc<PipeRegistry>,
+    event: Rc<RefCell<Value>>,
+    /// GPUI entity to `cx.notify` after mutations (set from the view constructor).
+    entity_id: Rc<Cell<Option<u64>>>,
+}
+
+impl<H: Host> Clone for GpuiHost<H> {
+    fn clone(&self) -> Self {
+        Self {
+            host: Rc::clone(&self.host),
+            pipes: Arc::clone(&self.pipes),
+            event: Rc::clone(&self.event),
+            entity_id: Rc::clone(&self.entity_id),
+        }
+    }
+}
+
+impl<H: Host> GpuiHost<H> {
+    /// Wraps `host` with built-in pipes.
+    #[must_use]
+    pub fn new(host: H) -> Self {
+        Self::with_pipes(host, PipeRegistry::builtins_arc())
+    }
+
+    /// Wraps `host` with a custom pipe registry.
+    #[must_use]
+    pub fn with_pipes(host: H, pipes: Arc<PipeRegistry>) -> Self {
+        Self {
+            host: Rc::new(RefCell::new(host)),
+            pipes,
+            event: Rc::new(RefCell::new(Value::Unit)),
+            entity_id: Rc::new(Cell::new(None)),
+        }
+    }
+
+    /// Bind the owning GPUI entity so event handlers can request a redraw.
+    pub fn bind_entity_id(&self, entity_id: u64) {
+        self.entity_id.set(Some(entity_id));
+    }
+
+    /// Entity id previously set with [`Self::bind_entity_id`], if any.
+    #[must_use]
+    pub fn bound_entity_id(&self) -> Option<u64> {
+        self.entity_id.get()
+    }
+
+    /// Evaluates `expr` and returns whether the value is truthy.
+    #[must_use]
+    pub fn eval_truthy(&self, expr: &Expr) -> bool {
+        self.eval_scoped(expr, LoopScope::NONE).is_truthy()
+    }
+
+    /// Like [`Self::eval_truthy`] inside an `@for` item scope.
+    #[must_use]
+    pub fn eval_truthy_scoped(&self, expr: &Expr, loop_scope: LoopScope<'_>) -> bool {
+        self.eval_scoped(expr, loop_scope).is_truthy()
+    }
+
+    /// Evaluates `expr` as a boolean (non-bool values use truthiness).
+    #[must_use]
+    pub fn eval_bool(&self, expr: &Expr) -> bool {
+        match self.eval_value(expr) {
+            Value::Bool(b) => b,
+            v => v.is_truthy(),
+        }
+    }
+
+    /// Like [`Self::eval_bool`] inside an `@for` item scope.
+    #[must_use]
+    pub fn eval_bool_scoped(&self, expr: &Expr, loop_scope: LoopScope<'_>) -> bool {
+        match self.eval_scoped(expr, loop_scope) {
+            Value::Bool(b) => b,
+            v => v.is_truthy(),
+        }
+    }
+
+    /// Evaluates `expr` against the host (and `$event` when set).
+    #[must_use]
+    pub fn eval_value(&self, expr: &Expr) -> Value {
+        if let Expr::Ident(name) = expr
+            && name == "$event"
+        {
+            return self.event.borrow().clone();
+        }
+        eval_with_pipes(expr, &mut *self.host.borrow_mut(), &self.pipes).unwrap_or(Value::Unit)
+    }
+
+    /// Evaluates `expr` with `@for` implicits (`$index`, item name, …).
+    #[must_use]
+    pub fn eval_scoped(&self, expr: &Expr, loop_scope: LoopScope<'_>) -> Value {
+        if let Expr::Pipe { expr, name, args } = expr {
+            let left = self.eval_scoped(expr, loop_scope);
+            let arg_vals: Vec<Value> = args
+                .iter()
+                .map(|arg| self.eval_scoped(arg, loop_scope))
+                .collect();
+            return self
+                .pipes
+                .apply(name, &left, &arg_vals)
+                .unwrap_or(Value::Unit);
+        }
+        if let Expr::Ident(name) = expr {
+            if let Some(item_name) = loop_scope.item_name
+                && name == item_name
+                && let Some(val) = loop_scope.item_val
+            {
+                return Value::Str(val.to_owned());
+            }
+            if let (Some(index), Some(count)) = (loop_scope.index, loop_scope.count)
+                && let Some(value) = for_implicit_value(name, index, count)
+            {
+                return value;
+            }
+        }
+        if let Expr::Call { callee, args } = expr
+            && let Expr::Ident(callee_name) = callee.as_ref()
+        {
+            let values: Vec<Value> = args
+                .iter()
+                .map(|arg| self.eval_scoped(arg, loop_scope))
+                .collect();
+            if let Ok(v) = self.host.borrow_mut().call(callee_name, &values) {
+                return v;
+            }
+        }
+        self.eval_value(expr)
+    }
+
+    /// Evaluates `expr` to a list of strings for `@for`.
+    #[must_use]
+    pub fn eval_list(&self, expr: &Expr) -> Vec<String> {
+        match self.eval_value(expr) {
+            Value::List(items) => items
+                .into_iter()
+                .filter_map(|item| match item {
+                    Value::Str(s) => Some(s),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Stringifies the value of `expr` for text / property binding.
+    #[must_use]
+    pub fn prop_str(&self, expr: &Expr) -> String {
+        value_display(&self.eval_value(expr))
+    }
+
+    /// Like [`Self::prop_str`] inside an `@for` item scope.
+    #[must_use]
+    pub fn prop_str_scoped(&self, expr: &Expr, loop_scope: LoopScope<'_>) -> String {
+        value_display(&self.eval_scoped(expr, loop_scope))
+    }
+
+    /// Invokes `Host::call` with the given name and args.
+    pub fn emit_call(&self, name: &str, args: &[Value]) {
+        let _ = self.host.borrow_mut().call(name, args);
+    }
+
+    /// Invokes a handler expression, evaluating call args in `loop_scope`.
+    pub fn emit_call_scoped(&self, name: &str, expr: &Expr, loop_scope: LoopScope<'_>) {
+        let args = call_args_scoped(self, expr, loop_scope);
+        self.emit_call(name, &args);
+    }
+
+    /// Invokes a handler expression at root scope.
+    pub fn emit_event_call(&self, name: &str, expr: &Expr) {
+        self.emit_call_scoped(name, expr, LoopScope::NONE);
+    }
+
+    /// Sets `$event` from a native payload (or banana writeback), then invokes the handler.
+    pub fn emit_native_event_call(
+        &self,
+        name: &str,
+        expr: &Expr,
+        event_name: &str,
+        event_value: String,
+    ) {
+        if let Some(path) = rangular_parser::banana_set_target(expr) {
+            let value = match event_name {
+                "input" => Value::Str(event_value),
+                "change" => Value::Bool(event_value == "true"),
+                _ => Value::from(EventPayload::from_dom(event_name, event_value)),
+            };
+            let _ = self.host.borrow_mut().set(path, value);
+            return;
+        }
+        let payload = EventPayload::from_dom(event_name, event_value);
+        let event = Value::from(payload);
+        *self.event.borrow_mut() = event.clone();
+        let _ = self.host.borrow_mut().set("$event", event);
+        self.emit_call_scoped(name, expr, LoopScope::NONE);
+    }
+
+    /// Mutably borrows the inner host (controllers that need to notify GPUI).
+    pub fn with_host_mut<R>(&self, f: impl FnOnce(&mut H) -> R) -> R {
+        f(&mut *self.host.borrow_mut())
+    }
+}
+
+fn call_args_scoped<H: Host>(
+    host: &GpuiHost<H>,
+    expr: &Expr,
+    loop_scope: LoopScope<'_>,
+) -> Vec<Value> {
+    match expr {
+        Expr::Call { args, .. } => args
+            .iter()
+            .map(|arg| host.eval_scoped(arg, loop_scope))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn value_display(value: &Value) -> String {
+    match value {
+        Value::Str(s) => s.clone(),
+        Value::Num(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::List(items) => items
+            .iter()
+            .map(value_display)
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Event(payload) => match payload {
+            EventPayload::Click { x, y } => format!("event:click:{x},{y}"),
+            EventPayload::Input { value } => format!("event:input:{value}"),
+            EventPayload::Error => "event:error".into(),
+            EventPayload::Load => "event:load".into(),
+            EventPayload::Custom(inner) => format!("event:custom:{}", value_display(inner)),
+        },
+        Value::Unit => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rangular_expr::Expr;
+    use rangular_host::{Host, HostError};
+    use rangular_parser::banana_write_expr;
+
+    #[derive(Default)]
+    struct Probe {
+        visible: bool,
+        label: String,
+        seed: String,
+    }
+
+    impl Host for Probe {
+        fn get(&self, name: &str) -> Option<Value> {
+            match name {
+                "visible" => Some(Value::Bool(self.visible)),
+                "label" => Some(Value::Str(self.label.clone())),
+                "seed" => Some(Value::Str(self.seed.clone())),
+                _ => None,
+            }
+        }
+
+        fn set(&mut self, name: &str, value: Value) -> Result<(), HostError> {
+            match name {
+                "seed" => {
+                    self.seed = match value {
+                        Value::Str(s) => s,
+                        _ => String::new(),
+                    };
+                    Ok(())
+                }
+                "$event" => Ok(()),
+                _ => Err(HostError::UnknownMember(name.into())),
+            }
+        }
+
+        fn call(&mut self, name: &str, _args: &[Value]) -> Result<Value, HostError> {
+            match name {
+                "onClick" => {
+                    self.visible = !self.visible;
+                    Ok(Value::Unit)
+                }
+                _ => Err(HostError::UnknownMember(name.into())),
+            }
+        }
+    }
+
+    #[test]
+    fn eval_and_click_toggle_visible() {
+        let host = GpuiHost::new(Probe {
+            visible: true,
+            label: "hi".into(),
+            seed: String::new(),
+        });
+        host.bind_entity_id(42);
+        assert_eq!(host.bound_entity_id(), Some(42));
+        assert!(host.eval_truthy(&Expr::Ident("visible".into())));
+        assert_eq!(host.prop_str(&Expr::Ident("label".into())), "hi");
+        host.emit_event_call(
+            "onClick",
+            &Expr::Call {
+                callee: Box::new(Expr::Ident("onClick".into())),
+                args: Vec::new(),
+            },
+        );
+        assert!(!host.eval_bool(&Expr::Ident("visible".into())));
+    }
+
+    #[test]
+    fn banana_input_writes_seed() {
+        let host = GpuiHost::new(Probe::default());
+        let write = banana_write_expr(&Expr::Ident("seed".into()));
+        host.emit_native_event_call("$bananaSet", &write, "input", "xyz".into());
+        assert_eq!(host.prop_str(&Expr::Ident("seed".into())), "xyz");
+    }
+
+    #[test]
+    fn eval_list_and_scoped_item() {
+        #[derive(Default)]
+        struct ListProbe {
+            items: Vec<String>,
+        }
+        impl Host for ListProbe {
+            fn get(&self, name: &str) -> Option<Value> {
+                match name {
+                    "items" => Some(Value::List(
+                        self.items.iter().cloned().map(Value::Str).collect(),
+                    )),
+                    _ => None,
+                }
+            }
+            fn call(&mut self, name: &str, _args: &[Value]) -> Result<Value, HostError> {
+                Err(HostError::UnknownMember(name.into()))
+            }
+        }
+        let host = GpuiHost::new(ListProbe {
+            items: vec!["a".into(), "b".into()],
+        });
+        assert_eq!(
+            host.eval_list(&Expr::Ident("items".into())),
+            vec!["a".to_owned(), "b".to_owned()]
+        );
+        let scoped = host.prop_str_scoped(
+            &Expr::Ident("item".into()),
+            LoopScope {
+                item_name: Some("item"),
+                item_val: Some("a"),
+                index: Some(0),
+                count: Some(2),
+            },
+        );
+        assert_eq!(scoped, "a");
+        assert!(host.eval_bool_scoped(
+            &Expr::Ident("$first".into()),
+            LoopScope {
+                item_name: Some("item"),
+                item_val: Some("a"),
+                index: Some(0),
+                count: Some(2),
+            },
+        ));
+    }
+}

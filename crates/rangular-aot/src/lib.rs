@@ -1,4 +1,4 @@
-//! AOT backend: template AST to Leptos view factories.
+//! AOT backends: template AST to Leptos or GPUI view factories.
 
 #![forbid(unsafe_code)]
 
@@ -6,18 +6,26 @@ mod emit;
 mod error;
 mod expr_quote;
 mod glue;
+mod glue_gpui;
+mod gpui_style_emit;
 mod lower;
 mod print;
 
 pub use emit::{
-    HeadComponentAdapter, compile, compile_head, compile_head_named,
+    Backend, HeadComponentAdapter, compile, compile_head, compile_head_named,
     compile_head_named_with_adapter, compile_head_tokens, compile_head_tokens_named,
     compile_head_tokens_named_with_adapter, compile_head_tokens_with_adapter,
-    compile_head_with_adapter, compile_named, compile_tokens, compile_tokens_named,
+    compile_head_with_adapter, compile_named, compile_named_gpui_with_styles,
+    compile_named_with_backend, compile_tokens, compile_tokens_named,
+    compile_tokens_named_with_backend,
 };
 pub use error::{AotIssue, EmitResult, EmitTokens};
 pub use glue::HostCell;
-pub use lower::{emit_rust, emit_rust_tokens};
+pub use glue_gpui::GpuiHost;
+pub use lower::{
+    emit_gpui, emit_gpui_tokens, emit_gpui_tokens_with_styles, emit_gpui_with_styles, emit_rust,
+    emit_rust_tokens,
+};
 pub use print::tokens_to_rust_source;
 pub use rangular_expr;
 pub use rangular_host;

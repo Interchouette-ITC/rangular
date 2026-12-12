@@ -36,4 +36,4 @@ mod build;
 mod test_support;
 
 pub use build::{Config, build};
-pub use rangular_aot::HeadComponentAdapter;
+pub use rangular_aot::{Backend, HeadComponentAdapter};

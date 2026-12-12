@@ -37,16 +37,40 @@ pub fn discover(root: &Path, allow_empty: bool) -> Result<Vec<Component>, String
     Ok(components)
 }
 
+#[cfg(test)]
 pub fn compile_template(
     component: &Component,
     manifest: &Path,
+) -> Result<(String, String), String> {
+    compile_template_with_backend(component, manifest, rangular_aot::Backend::Leptos)
+}
+
+pub fn compile_template_with_backend(
+    component: &Component,
+    manifest: &Path,
+    backend: rangular_aot::Backend,
 ) -> Result<(String, String), String> {
     let html_path = component.directory.join(format!("{}.html", component.name));
     let html = fs::read_to_string(&html_path)
         .map_err(|error| format!("read {}: {error}", html_path.display()))?;
     let source = relative_label(manifest, &html_path);
     let view_name = format!("{}_view", component.name);
-    let compiled = rangular_aot::compile_named(&html, &source, &view_name);
+    let compiled = if backend == rangular_aot::Backend::Gpui {
+        let sheet = component.scss_path().map(|path| {
+            let scss = fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+            rangular_css::compile_scss_to_gpui(&scss)
+        });
+        let styles = sheet.as_ref();
+        if let Some(sheet) = styles
+            && !sheet.ok()
+        {
+            return Err(format!("{source} styles: {:?}", sheet.issues));
+        }
+        rangular_aot::compile_named_gpui_with_styles(&html, &source, &view_name, styles)
+    } else {
+        rangular_aot::compile_named_with_backend(&html, &source, &view_name, backend)
+    };
     if !compiled.ok() {
         return Err(format!("{source}: {:?}", compiled.issues));
     }

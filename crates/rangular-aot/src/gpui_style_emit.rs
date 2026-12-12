@@ -1,0 +1,229 @@
+//! Emit GPUI fluent style chains from [`rangular_css::GpuiStyleSheet`] declarations.
+
+use proc_macro2::TokenStream;
+use quote::quote;
+use rangular_css::{GpuiDecl, GpuiStyleSheet};
+
+/// Build a fluent style token chain for `tag` using `sheet` (and optional host/class context).
+#[must_use]
+pub fn style_chain_for(
+    sheet: Option<&GpuiStyleSheet>,
+    tag: &str,
+    classes: &[&str],
+    as_host: bool,
+) -> TokenStream {
+    let Some(sheet) = sheet else {
+        return TokenStream::new();
+    };
+    let decls = sheet.decls_for(tag, classes, as_host);
+    let mut out = TokenStream::new();
+    for decl in decls {
+        if let Some(tokens) = decl_tokens(decl) {
+            out.extend(tokens);
+        }
+    }
+    out
+}
+
+fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
+    let prop = decl.property.as_str();
+    let value = decl.value.as_str();
+    match prop {
+        "display" => match value {
+            "flex" | "block" | "grid" => Some(quote! { .flex() }),
+            "none" => Some(quote! { .invisible() }),
+            _ => None,
+        },
+        "flex-direction" => match value {
+            "column" | "column-reverse" => Some(quote! { .flex_col() }),
+            "row" | "row-reverse" => Some(quote! { .flex_row() }),
+            _ => None,
+        },
+        "align-items" => match value {
+            "center" => Some(quote! { .items_center() }),
+            "flex-start" | "start" => Some(quote! { .items_start() }),
+            "flex-end" | "end" => Some(quote! { .items_end() }),
+            "stretch" => Some(quote! { .items_stretch() }),
+            _ => None,
+        },
+        "justify-content" => match value {
+            "center" => Some(quote! { .justify_center() }),
+            "flex-start" | "start" => Some(quote! { .justify_start() }),
+            "flex-end" | "end" => Some(quote! { .justify_end() }),
+            "space-between" => Some(quote! { .justify_between() }),
+            _ => None,
+        },
+        "gap" => length_method("gap", value),
+        "width" => length_method("w", value),
+        "height" => length_method("h", value),
+        "min-width" => length_method("min_w", value),
+        "min-height" => length_method("min_h", value),
+        "max-width" => length_method("max_w", value),
+        "max-height" => length_method("max_h", value),
+        "padding" => length_method("p", value),
+        "padding-top" => length_method("pt", value),
+        "padding-right" => length_method("pr", value),
+        "padding-bottom" => length_method("pb", value),
+        "padding-left" => length_method("pl", value),
+        "margin" => length_method("m", value),
+        "margin-top" => length_method("mt", value),
+        "margin-right" => length_method("mr", value),
+        "margin-bottom" => length_method("mb", value),
+        "margin-left" => length_method("ml", value),
+        "background" | "background-color" => color_method("bg", value),
+        "color" => color_method("text_color", value),
+        "opacity" => {
+            let n: f32 = value.parse().ok()?;
+            Some(quote! { .opacity(#n) })
+        }
+        "border-radius" => {
+            length_method("rounded", value).or_else(|| Some(quote! { .rounded_md() }))
+        }
+        "border" | "border-width" => Some(quote! { .border_1() }),
+        "border-color" => color_method("border_color", value),
+        "font-size" => Some(parse_px(value).map_or_else(
+            || quote! { .text_base() },
+            |px| quote! { .text_size(gpui::px(#px)) },
+        )),
+        "font-weight" => {
+            let weight = match value {
+                "bold" | "700" => quote! { gpui::FontWeight::BOLD },
+                "600" => quote! { gpui::FontWeight::SEMIBOLD },
+                "500" => quote! { gpui::FontWeight::MEDIUM },
+                _ => quote! { gpui::FontWeight::NORMAL },
+            };
+            Some(quote! { .font_weight(#weight) })
+        }
+        "text-align" => match value {
+            "center" => Some(quote! { .text_center() }),
+            "left" | "start" => Some(quote! { .text_left() }),
+            "right" | "end" => Some(quote! { .text_right() }),
+            _ => None,
+        },
+        "cursor" => match value {
+            "pointer" => Some(quote! { .cursor_pointer() }),
+            "default" => Some(quote! { .cursor_default() }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn length_method(method: &str, value: &str) -> Option<TokenStream> {
+    let ident = syn::Ident::new(method, proc_macro2::Span::call_site());
+    if let Some(px) = parse_px(value) {
+        return Some(quote! { .#ident(gpui::px(#px)) });
+    }
+    if value == "100%" || value == "100vw" || value == "100vh" {
+        return Some(quote! { .#ident(gpui::relative(1.0)) });
+    }
+    None
+}
+
+fn color_method(method: &str, value: &str) -> Option<TokenStream> {
+    let ident = syn::Ident::new(method, proc_macro2::Span::call_site());
+    let rgb = parse_hex_color(value)?;
+    // Clippy `unreadable_literal`: 0xHHH_HHHH style (8 hex digits + underscore).
+    let hex: TokenStream = format!("0x{:04x}_{:04x}", (rgb >> 16) & 0xffff, rgb & 0xffff)
+        .parse()
+        .ok()?;
+    Some(quote! { .#ident(gpui::rgb(#hex)) })
+}
+
+fn parse_px(value: &str) -> Option<f32> {
+    let value = value.trim();
+    if let Some(num) = value.strip_suffix("px") {
+        return num.trim().parse().ok();
+    }
+    if value.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return value.parse().ok();
+    }
+    None
+}
+
+fn parse_hex_color(value: &str) -> Option<u32> {
+    let value = value.trim();
+    let hex = value.strip_prefix('#')?;
+    match hex.len() {
+        3 => {
+            let mut out = 0u32;
+            for c in hex.chars() {
+                let n = c.to_digit(16)?;
+                out = (out << 8) | (n * 17);
+            }
+            Some(out)
+        }
+        6 => u32::from_str_radix(hex, 16).ok(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rangular_css::{GpuiDecl, compile_scss_to_gpui};
+
+    #[test]
+    fn emits_padding_and_color_from_sheet() {
+        let sheet = compile_scss_to_gpui(":host { padding: 12px; color: #ffffff; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let tokens = style_chain_for(Some(&sheet), "div", &[], true);
+        let src = tokens.to_string();
+        assert!(src.contains("px"), "{src}");
+        assert!(src.contains("rgb"), "{src}");
+        assert!(
+            src.contains("0x00ff_ffff") || src.contains("0xffff"),
+            "{src}"
+        );
+    }
+
+    #[test]
+    fn empty_sheet_emits_nothing() {
+        assert!(style_chain_for(None, "div", &[], true).is_empty());
+    }
+
+    #[test]
+    fn maps_layout_paint_and_text_decls() {
+        let decls = [
+            ("display", "flex"),
+            ("display", "none"),
+            ("flex-direction", "column"),
+            ("align-items", "center"),
+            ("justify-content", "space-between"),
+            ("gap", "8px"),
+            ("width", "100%"),
+            ("opacity", "0.5"),
+            ("border-radius", "4px"),
+            ("border-width", "1px"),
+            ("font-size", "14px"),
+            ("font-weight", "700"),
+            ("text-align", "center"),
+            ("cursor", "pointer"),
+            ("background-color", "#abc"),
+        ];
+        for (property, value) in decls {
+            let tokens = decl_tokens(&GpuiDecl {
+                property: property.into(),
+                value: value.into(),
+            });
+            assert!(tokens.is_some(), "expected mapping for {property}: {value}");
+        }
+        assert!(
+            decl_tokens(&GpuiDecl {
+                property: "nope".into(),
+                value: "1".into(),
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn class_target_applies_on_matching_element() {
+        let sheet = compile_scss_to_gpui(".primary { font-weight: 700; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let hit = style_chain_for(Some(&sheet), "button", &["primary"], false).to_string();
+        assert!(hit.contains("FontWeight"), "{hit}");
+        let miss = style_chain_for(Some(&sheet), "button", &[], false);
+        assert!(miss.is_empty(), "{miss}");
+    }
+}

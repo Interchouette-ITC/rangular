@@ -24,4 +24,5 @@ coverage:
 
 ignore:
   - "demo-leptos"
+  - "demo-gpui"
   - "demo-tauri"
