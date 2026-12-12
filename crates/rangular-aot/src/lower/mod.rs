@@ -67,4 +67,14 @@ mod tests {
         let src = crate::print::tokens_to_rust_source(&out.tokens);
         assert!(src.contains("IntoView"));
     }
+
+    #[test]
+    fn gpui_backend_emits_without_head_mode() {
+        let parsed = parse("<p>hi</p>", "x.html");
+        let out = emit_for_backend(&parsed.template, "x_view", Backend::Gpui, false, None);
+        assert!(out.ok(), "{:?}", out.issues);
+        let src = crate::print::tokens_to_rust_source(&out.tokens);
+        assert!(src.contains("gpui::div"));
+        assert!(!src.contains("IntoView"));
+    }
 }

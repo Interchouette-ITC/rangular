@@ -93,7 +93,9 @@ fn file_name(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Component, compile_template, discover, relative_label};
+    use super::{
+        Component, compile_template, compile_template_with_backend, discover, relative_label,
+    };
     use crate::test_support::TempDir;
     use std::fs;
 
@@ -163,6 +165,50 @@ mod tests {
                 .unwrap_err()
                 .contains("read ")
         );
+    }
+
+    #[test]
+    fn compiles_gpui_template_with_scss_and_rejects_bad_styles() {
+        let temp = TempDir::new();
+        let component_dir = temp.path().join("components/panel");
+        fs::create_dir_all(&component_dir).unwrap();
+        let component = Component {
+            name: "panel".into(),
+            directory: component_dir.clone(),
+        };
+        fs::write(
+            component_dir.join("panel.html"),
+            "<button type=\"button\">Go</button>",
+        )
+        .unwrap();
+        fs::write(
+            component_dir.join("panel.scss"),
+            ":host { padding: 8px; } button { color: #ffffff; }",
+        )
+        .unwrap();
+        let (name, code) =
+            compile_template_with_backend(&component, temp.path(), rangular_aot::Backend::Gpui)
+                .unwrap();
+        assert_eq!(name, "panel_view");
+        assert!(code.contains("gpui::div"), "{code}");
+        assert!(code.contains("rgb") || code.contains("px"), "{code}");
+
+        fs::write(
+            component_dir.join("panel.scss"),
+            "div { filter: blur(1px); }",
+        )
+        .unwrap();
+        let err =
+            compile_template_with_backend(&component, temp.path(), rangular_aot::Backend::Gpui)
+                .unwrap_err();
+        assert!(err.contains("styles") || err.contains("RANG"), "{err}");
+
+        fs::remove_file(component_dir.join("panel.scss")).unwrap();
+        let (name, code) =
+            compile_template_with_backend(&component, temp.path(), rangular_aot::Backend::Gpui)
+                .unwrap();
+        assert_eq!(name, "panel_view");
+        assert!(code.contains("gpui::div"), "{code}");
     }
 
     #[test]

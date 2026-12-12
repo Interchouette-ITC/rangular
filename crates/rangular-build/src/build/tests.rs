@@ -271,6 +271,23 @@ fn write_document_package(root: &std::path::Path) {
 }
 
 #[test]
+fn gpui_backend_rejects_document_templates() {
+    let manifest = TempDir::new();
+    let out = TempDir::new();
+    write_document_package(manifest.path());
+    let err = run_at(
+        &document_config().backend(rangular_aot::Backend::Gpui),
+        manifest.path(),
+        out.path(),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("GPUI backend does not compile document"),
+        "{err}"
+    );
+}
+
+#[test]
 fn builds_document_head_and_body_views_with_components() {
     let manifest = TempDir::new();
     let out = TempDir::new();

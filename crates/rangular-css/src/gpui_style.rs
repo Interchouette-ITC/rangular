@@ -343,4 +343,47 @@ mod tests {
                 .any(|i| i.code == "RANG322" || i.message.contains("filter"))
         );
     }
+
+    #[test]
+    fn scss_compile_error_and_selector_diagnostics() {
+        let bad_scss = compile_scss_to_gpui("@mixin broken {");
+        assert!(!bad_scss.ok());
+        assert!(bad_scss.issues.iter().any(|i| i.code == "RANG301"));
+
+        let sheet = parse_flat_css_to_gpui(
+            r"
+            /* block comment */
+            div { color calc(1px); }
+            div { color: calc(1px); }
+            :host-context(body) { color: red; }
+            :focus { color: red; }
+            :active { color: red; }
+            :hover-weird { color: red; }
+            .a.b { color: red; }
+            #id { color: red; }
+            * { color: red; }
+            button:focus { opacity: 0.5; }
+            ",
+        );
+        assert!(sheet.issues.iter().any(|i| i.code == "RANG320"));
+        assert!(sheet.issues.iter().any(|i| i.code == "RANG321"));
+        assert!(sheet.issues.iter().any(|i| i.code == "RANG323"));
+        assert!(
+            sheet
+                .rules
+                .iter()
+                .any(|r| matches!(r.pseudo, GpuiPseudo::Focus))
+        );
+    }
+
+    #[test]
+    fn empty_and_host_selector_edges() {
+        assert!(parse_selector("").is_err());
+        assert!(parse_selector(":host").is_ok());
+        assert!(parse_selector(":host-context(x)").is_err());
+        assert!(parse_selector(".only").is_ok());
+        assert!(parse_selector("div.only").is_err());
+        assert!(parse_selector(":active").is_ok());
+        assert!(next_rule("").is_none());
+    }
 }

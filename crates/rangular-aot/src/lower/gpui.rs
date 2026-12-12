@@ -709,4 +709,167 @@ mod tests {
         assert!(out.code.contains("eval_list"));
         assert!(out.code.contains("children"));
     }
+
+    #[test]
+    fn event_handler_name_fallbacks() {
+        assert_eq!(
+            event_handler_name(&Expr::Lit(rangular_expr::Literal::Bool(true))),
+            "handler"
+        );
+        assert_eq!(
+            event_handler_name(&Expr::Call {
+                callee: Box::new(Expr::Lit(rangular_expr::Literal::Num(1.0))),
+                args: Vec::new(),
+            }),
+            "handler"
+        );
+        assert_eq!(
+            event_handler_name(&Expr::Ident("onClick".into())),
+            "onClick"
+        );
+    }
+
+    #[test]
+    fn emit_gpui_tokens_matches_emit_gpui() {
+        let parsed = parse("<p>hi</p>", "t.html");
+        let tokens = emit_gpui_tokens(&parsed.template, "t_view");
+        assert!(tokens.ok(), "{:?}", tokens.issues);
+        let printed = crate::print::tokens_to_rust_source(&tokens.tokens);
+        let out = emit_gpui(&parsed.template, "t_view");
+        assert_eq!(printed, out.code);
+    }
+
+    #[test]
+    fn style_sheet_errors_abort_emit() {
+        let sheet = compile_scss_to_gpui("div { filter: blur(1px); }");
+        assert!(!sheet.ok());
+        let parsed = parse("<div></div>", "bad.html");
+        let out = emit_gpui_tokens_with_styles(&parsed.template, "bad_view", Some(&sheet));
+        assert!(!out.ok());
+        assert!(out.tokens.is_empty());
+    }
+
+    #[test]
+    fn empty_and_comment_only_emit_div() {
+        let empty = parse("", "e.html");
+        let out = emit_gpui(&empty.template, "e_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(compact.contains("gpui::div()"), "{}", out.code);
+
+        let comments = parse("<!-- a --><!-- b -->", "c.html");
+        let out = emit_gpui(&comments.template, "c_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(compact.contains("gpui::div()"), "{}", out.code);
+    }
+
+    #[test]
+    fn doctype_only_is_r401() {
+        let parsed = parse("<!DOCTYPE html>", "d.html");
+        let out = emit_gpui(&parsed.template, "d_view");
+        assert!(!out.ok());
+        assert!(out.issues.iter().any(|i| i.code == "RANG401"));
+    }
+
+    #[test]
+    fn default_only_projection_uses_children_param() {
+        let src = "<div><rg-content></rg-content></div>";
+        let parsed = parse(src, "def.html");
+        let out = emit_gpui(&parsed.template, "def_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("children:implgpui::IntoElement"),
+            "{}",
+            out.code
+        );
+        assert!(out.code.contains("__rangular_projected"));
+        assert!(!out.code.contains("slot_"));
+    }
+
+    #[test]
+    fn ng_template_outlet_and_unknown_ref() {
+        let src = r#"
+            <ng-template #row><span>x</span></ng-template>
+            <ng-container [ngTemplateOutlet]="row"></ng-container>
+        "#;
+        let parsed = parse(src, "outlet.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "outlet_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("\"x\"") || out.code.contains("gpui::div"), "{}", out.code);
+
+        let bad = parse(
+            r#"<ng-container [ngTemplateOutlet]="missing"></ng-container>"#,
+            "missing.html",
+        );
+        assert!(bad.ok(), "{:?}", bad.diagnostics);
+        let out = emit_gpui(&bad.template, "missing_view");
+        assert!(
+            !out.ok() && out.issues.iter().any(|i| i.code == "RANG402"),
+            "{:?}",
+            out.issues
+        );
+    }
+
+    #[test]
+    fn input_attrs_events_and_else_branch() {
+        let src = r#"
+            <input [value]="seed" [disabled]="locked" [class.active]="on" />
+            <button type="button" (click)="onClick()">Go</button>
+            <button type="button" (focus)="onFocus()">Bad</button>
+            @if (visible) {
+              <span>yes</span>
+            } @else {
+              <span>no</span>
+            }
+        "#;
+        let parsed = parse(src, "attrs.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "attrs_view");
+        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+        let compact = out.code.replace(' ', "");
+        assert!(compact.contains("border_1"), "{}", out.code);
+        assert!(compact.contains("eval_bool_scoped"), "{}", out.code);
+        assert!(compact.contains("prop_str_scoped"), "{}", out.code);
+        assert!(compact.contains("FontWeight::BOLD"), "{}", out.code);
+        assert!(
+            compact.contains("when(!host.eval_truthy_scoped"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn empty_element_children_and_handler_fallbacks() {
+        let src = r#"
+            <button type="button" (click)="onClick"></button>
+            <div><!-- only comment --></div>
+        "#;
+        let parsed = parse(src, "empty.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "empty_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(compact.contains("gpui::div()"), "{}", out.code);
+    }
+
+    #[test]
+    fn projection_inside_control_flow_and_template() {
+        let src = r#"
+            <ng-template #slot><rg-content></rg-content></ng-template>
+            @if (show) {
+              <div><rg-content select="header"></rg-content></div>
+            }
+            @for (item of items; track item) {
+              <div><rg-content></rg-content></div>
+            }
+        "#;
+        let parsed = parse(src, "proj.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "proj_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("slot_header") || out.code.contains("children"));
+    }
 }

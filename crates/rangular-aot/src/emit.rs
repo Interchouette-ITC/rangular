@@ -296,6 +296,36 @@ fn parse_component_path(kind: &str, path: &str) -> Result<proc_macro2::TokenStre
     Ok(quote::quote! { #path })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rangular_css::compile_scss_to_gpui;
+
+    #[test]
+    fn compile_named_gpui_with_styles_applies_sheet() {
+        let sheet = compile_scss_to_gpui(":host { padding: 8px; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = compile_named_gpui_with_styles(
+            "<div>Hi</div>",
+            "styled.html",
+            "styled_view",
+            Some(&sheet),
+        );
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("gpui::div"), "{}", out.code);
+        assert!(out.code.contains("px"), "{}", out.code);
+    }
+
+    #[test]
+    fn compile_tokens_named_with_backend_gpui() {
+        let tokens =
+            compile_tokens_named_with_backend("<span>x</span>", "t.html", "t_view", Backend::Gpui);
+        assert!(tokens.ok(), "{:?}", tokens.issues);
+        let src = crate::print::tokens_to_rust_source(&tokens.tokens);
+        assert!(src.contains("IntoElement") || src.contains("gpui::div"), "{src}");
+    }
+}
+
 fn diag_issue(d: &Diagnostic) -> AotIssue {
     AotIssue::error(d.code, d.message.clone())
 }

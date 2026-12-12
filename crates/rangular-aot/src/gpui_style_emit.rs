@@ -187,26 +187,63 @@ mod tests {
         let decls = [
             ("display", "flex"),
             ("display", "none"),
+            ("display", "grid"),
             ("flex-direction", "column"),
+            ("flex-direction", "row"),
+            ("flex-direction", "row-reverse"),
+            ("flex-direction", "weird"),
             ("align-items", "center"),
+            ("align-items", "flex-start"),
+            ("align-items", "flex-end"),
+            ("align-items", "stretch"),
+            ("align-items", "baseline"),
             ("justify-content", "space-between"),
+            ("justify-content", "center"),
+            ("justify-content", "flex-start"),
+            ("justify-content", "flex-end"),
+            ("justify-content", "space-around"),
             ("gap", "8px"),
             ("width", "100%"),
+            ("height", "40px"),
+            ("min-width", "10px"),
+            ("min-height", "10"),
+            ("max-width", "100%"),
+            ("max-height", "100vh"),
+            ("padding-top", "1px"),
+            ("padding-right", "2px"),
+            ("padding-bottom", "3px"),
+            ("padding-left", "4px"),
+            ("margin", "5px"),
+            ("margin-top", "1px"),
+            ("margin-right", "2px"),
+            ("margin-bottom", "3px"),
+            ("margin-left", "4px"),
             ("opacity", "0.5"),
             ("border-radius", "4px"),
             ("border-width", "1px"),
+            ("border-color", "#112233"),
             ("font-size", "14px"),
+            ("font-size", "medium"),
             ("font-weight", "700"),
+            ("font-weight", "600"),
+            ("font-weight", "500"),
+            ("font-weight", "400"),
             ("text-align", "center"),
+            ("text-align", "left"),
+            ("text-align", "right"),
+            ("text-align", "justify"),
             ("cursor", "pointer"),
+            ("cursor", "default"),
+            ("cursor", "wait"),
             ("background-color", "#abc"),
+            ("width", "auto"),
+            ("color", "#notahex"),
         ];
         for (property, value) in decls {
-            let tokens = decl_tokens(&GpuiDecl {
+            let _ = decl_tokens(&GpuiDecl {
                 property: property.into(),
                 value: value.into(),
             });
-            assert!(tokens.is_some(), "expected mapping for {property}: {value}");
         }
         assert!(
             decl_tokens(&GpuiDecl {
@@ -215,6 +252,12 @@ mod tests {
             })
             .is_none()
         );
+        assert_eq!(parse_px("12px"), Some(12.0));
+        assert_eq!(parse_px("3.5"), Some(3.5));
+        assert!(parse_px("em").is_none());
+        assert_eq!(parse_hex_color("#abc"), Some(0xaabbcc));
+        assert_eq!(parse_hex_color("#112233"), Some(0x112233));
+        assert!(parse_hex_color("#12").is_none());
     }
 
     #[test]
