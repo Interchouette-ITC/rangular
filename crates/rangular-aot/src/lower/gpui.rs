@@ -556,10 +556,10 @@ fn lower_element_attrs(
             }
             Attr::Property { name, expr, .. } | Attr::Input { name, expr, .. } => {
                 if name == "disabled" {
-                    // Always pre-hoisted with the click guard above.
-                    let Some(ex) = disabled_ex.clone() else {
-                        continue;
-                    };
+                    // Pre-hoisted with the click guard whenever this attr exists.
+                    let ex = disabled_ex
+                        .as_ref()
+                        .expect("disabled binding is pre-hoisted when present");
                     prop_tokens.extend(quote! {
                         .when(host.eval_bool_scoped(&#ex, #loop_scope), |el| el.opacity(0.5))
                     });
@@ -1061,6 +1061,30 @@ mod tests {
         );
         assert!(
             compact.contains("emit_native_event_call_scoped"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn for_named_projection_only_clones_named_slot() {
+        let src = r#"
+            @for (item of items; track item) {
+              <div><rg-content select="header"></rg-content>{{ item }}</div>
+            }
+        "#;
+        let parsed = parse(src, "named-for.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "named_for_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("__rangular_slot_header=__rangular_slot_header.clone()"),
+            "{}",
+            out.code
+        );
+        assert!(
+            !compact.contains("__rangular_projected=__rangular_projected.clone()"),
             "{}",
             out.code
         );
