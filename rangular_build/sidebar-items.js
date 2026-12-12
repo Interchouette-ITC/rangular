@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["build"],"struct":["Config","HeadComponentAdapter"]};
+window.SIDEBAR_ITEMS = {"enum":["Backend"],"fn":["build"],"struct":["Config","HeadComponentAdapter"]};
