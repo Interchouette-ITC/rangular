@@ -188,6 +188,7 @@ mod tests {
             ("display", "flex"),
             ("display", "none"),
             ("display", "grid"),
+            ("display", "contents"),
             ("flex-direction", "column"),
             ("flex-direction", "row"),
             ("flex-direction", "row-reverse"),
@@ -255,8 +256,8 @@ mod tests {
         assert_eq!(parse_px("12px"), Some(12.0));
         assert_eq!(parse_px("3.5"), Some(3.5));
         assert!(parse_px("em").is_none());
-        assert_eq!(parse_hex_color("#abc"), Some(0xaabbcc));
-        assert_eq!(parse_hex_color("#112233"), Some(0x112233));
+        assert_eq!(parse_hex_color("#abc"), Some(0x00aa_bbcc));
+        assert_eq!(parse_hex_color("#112233"), Some(0x0011_2233));
         assert!(parse_hex_color("#12").is_none());
     }
 
@@ -268,5 +269,21 @@ mod tests {
         assert!(hit.contains("FontWeight"), "{hit}");
         let miss = style_chain_for(Some(&sheet), "button", &[], false);
         assert!(miss.is_empty(), "{miss}");
+    }
+
+    #[test]
+    fn skips_decls_without_gpui_mapping() {
+        // `line-height` is accepted by the CSS bridge but has no emit mapping yet.
+        let sheet = compile_scss_to_gpui("div { line-height: 1.5; display: contents; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let tokens = style_chain_for(Some(&sheet), "div", &[], false);
+        assert!(tokens.is_empty(), "{tokens}");
+        assert!(
+            decl_tokens(&GpuiDecl {
+                property: "display".into(),
+                value: "contents".into(),
+            })
+            .is_none()
+        );
     }
 }

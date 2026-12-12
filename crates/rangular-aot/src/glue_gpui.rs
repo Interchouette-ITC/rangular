@@ -330,16 +330,25 @@ mod tests {
     }
 
     #[test]
-    fn clone_pipes_calls_and_value_display() {
+    fn clone_shares_host_and_eval_helpers() {
         let host = GpuiHost::new(Probe {
             visible: true,
             label: "hi".into(),
             seed: String::new(),
         });
         let cloned = host.clone();
+        assert!(host.eval_truthy(&Expr::Ident("visible".into())));
         assert!(cloned.eval_truthy_scoped(&Expr::Ident("visible".into()), LoopScope::NONE));
         assert!(cloned.eval_bool(&Expr::Lit(Literal::Num(1.0))));
         assert!(cloned.eval_bool_scoped(&Expr::Lit(Literal::Num(2.0)), LoopScope::NONE));
+        assert_eq!(
+            cloned.eval_list(&Expr::Ident("label".into())),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            cloned.eval_value(&Expr::Ident("unknown".into())),
+            Value::Unit
+        );
 
         let upper = Expr::Pipe {
             expr: Box::new(Expr::Ident("label".into())),
@@ -348,23 +357,29 @@ mod tests {
         };
         assert_eq!(cloned.prop_str_scoped(&upper, LoopScope::NONE), "HI");
         let numbered = Expr::Pipe {
-            expr: Box::new(Expr::Lit(Literal::Num(3.14159))),
+            expr: Box::new(Expr::Lit(Literal::Num(3.25))),
             name: "number".into(),
             args: vec![Expr::Lit(Literal::Num(2.0))],
         };
-        assert_eq!(cloned.prop_str_scoped(&numbered, LoopScope::NONE), "3.14");
-        let bad_pipe = Expr::Pipe {
-            expr: Box::new(Expr::Ident("label".into())),
-            name: "nope".into(),
-            args: Vec::new(),
-        };
-        assert_eq!(cloned.eval_scoped(&bad_pipe, LoopScope::NONE), Value::Unit);
+        assert_eq!(cloned.prop_str_scoped(&numbered, LoopScope::NONE), "3.25");
+        assert_eq!(
+            cloned.eval_scoped(
+                &Expr::Pipe {
+                    expr: Box::new(Expr::Ident("label".into())),
+                    name: "nope".into(),
+                    args: Vec::new(),
+                },
+                LoopScope::NONE
+            ),
+            Value::Unit
+        );
 
         let call = Expr::Call {
             callee: Box::new(Expr::Ident("onClick".into())),
             args: vec![Expr::Ident("label".into())],
         };
         assert_eq!(cloned.eval_scoped(&call, LoopScope::NONE), Value::Unit);
+        assert!(!cloned.eval_bool(&Expr::Ident("visible".into())));
         assert_eq!(
             cloned.eval_scoped(
                 &Expr::Call {
@@ -375,11 +390,21 @@ mod tests {
             ),
             Value::Unit
         );
-        assert!(!cloned.eval_bool(&Expr::Ident("visible".into())));
 
         cloned.with_host_mut(|h| h.label = "bye".into());
-        assert_eq!(cloned.prop_str(&Expr::Ident("label".into())), "bye");
+        assert_eq!(host.prop_str(&Expr::Ident("label".into())), "bye");
+        assert!(
+            cloned
+                .with_host_mut(|h| h.set("nope", Value::Unit))
+                .is_err()
+        );
+        assert!(cloned.with_host_mut(|h| h.call("missing", &[])).is_err());
+        let _ = cloned.with_host_mut(|h| h.set("seed", Value::Num(9.0)));
+        assert_eq!(cloned.prop_str(&Expr::Ident("seed".into())), "");
+    }
 
+    #[test]
+    fn value_display_covers_variants() {
         assert_eq!(value_display(&Value::Num(3.5)), "3.5");
         assert_eq!(value_display(&Value::Bool(true)), "true");
         assert_eq!(
@@ -409,16 +434,22 @@ mod tests {
             "event:custom:c"
         );
         assert_eq!(value_display(&Value::Unit), "");
+    }
 
-        assert!(cloned.eval_list(&Expr::Ident("label".into())).is_empty());
-
+    #[test]
+    fn native_events_and_call_args() {
+        let host = GpuiHost::new(Probe {
+            visible: true,
+            label: "hi".into(),
+            seed: String::new(),
+        });
         let write = banana_write_expr(&Expr::Ident("seed".into()));
-        cloned.emit_native_event_call("$bananaSet", &write, "change", "true".into());
-        assert_eq!(cloned.prop_str(&Expr::Ident("seed".into())), "true");
-        cloned.emit_native_event_call("$bananaSet", &write, "focus", "x".into());
-        assert_eq!(cloned.prop_str(&Expr::Ident("seed".into())), "");
+        host.emit_native_event_call("$bananaSet", &write, "change", "true".into());
+        assert_eq!(host.prop_str(&Expr::Ident("seed".into())), "true");
+        host.emit_native_event_call("$bananaSet", &write, "focus", "x".into());
+        assert_eq!(host.prop_str(&Expr::Ident("seed".into())), "");
 
-        cloned.emit_native_event_call(
+        host.emit_native_event_call(
             "onClick",
             &Expr::Call {
                 callee: Box::new(Expr::Ident("onClick".into())),
@@ -428,21 +459,24 @@ mod tests {
             String::new(),
         );
         assert_eq!(
-            cloned.prop_str(&Expr::Ident("$event".into())),
+            host.prop_str(&Expr::Ident("$event".into())),
             "event:click:0,0"
         );
 
-        cloned.emit_event_call("onClick", &Expr::Ident("onClick".into()));
-        assert!(call_args_scoped(&cloned, &Expr::Ident("x".into()), LoopScope::NONE).is_empty());
-
-        let _ = cloned.with_host_mut(|h| h.set("seed", Value::Num(9.0)));
-        assert_eq!(cloned.prop_str(&Expr::Ident("seed".into())), "");
-        assert!(
-            cloned
-                .with_host_mut(|h| h.set("nope", Value::Unit))
-                .is_err()
+        host.emit_event_call("onClick", &Expr::Ident("onClick".into()));
+        assert_eq!(
+            call_args_scoped(&host, &Expr::Ident("x".into()), LoopScope::NONE),
+            Vec::<Value>::new()
         );
-        assert!(cloned.with_host_mut(|h| h.call("missing", &[])).is_err());
+        let with_args = Expr::Call {
+            callee: Box::new(Expr::Ident("onClick".into())),
+            args: vec![Expr::Ident("label".into()), Expr::Lit(Literal::Num(1.0))],
+        };
+        assert_eq!(
+            call_args_scoped(&host, &with_args, LoopScope::NONE).len(),
+            2
+        );
+        host.emit_call_scoped("onClick", &with_args, LoopScope::NONE);
     }
 
     #[test]
@@ -471,28 +505,8 @@ mod tests {
             host.eval_list(&Expr::Ident("items".into())),
             vec!["a".to_owned(), "b".to_owned()]
         );
-        // Mixed list drops non-strings via the filter arm.
-        host.with_host_mut(|h| {
-            h.items.clear();
-        });
-        #[derive(Default)]
-        struct MixedList;
-        impl Host for MixedList {
-            fn get(&self, name: &str) -> Option<Value> {
-                match name {
-                    "items" => Some(Value::List(vec![Value::Num(1.0), Value::Str("s".into())])),
-                    _ => None,
-                }
-            }
-            fn call(&mut self, name: &str, _args: &[Value]) -> Result<Value, HostError> {
-                Err(HostError::UnknownMember(name.into()))
-            }
-        }
-        let mixed = GpuiHost::new(MixedList);
-        assert_eq!(
-            mixed.eval_list(&Expr::Ident("items".into())),
-            vec!["s".to_owned()]
-        );
+        assert_eq!(host.eval_value(&Expr::Ident("missing".into())), Value::Unit);
+        assert!(host.with_host_mut(|h| h.call("nope", &[])).is_err());
         let scoped = host.prop_str_scoped(
             &Expr::Ident("item".into()),
             LoopScope {
@@ -512,5 +526,32 @@ mod tests {
                 count: Some(2),
             },
         ));
+    }
+
+    #[test]
+    fn eval_list_filters_non_strings() {
+        #[derive(Default)]
+        struct MixedList;
+        impl Host for MixedList {
+            fn get(&self, name: &str) -> Option<Value> {
+                match name {
+                    "items" => Some(Value::List(vec![Value::Num(1.0), Value::Str("s".into())])),
+                    _ => None,
+                }
+            }
+            fn call(&mut self, name: &str, _args: &[Value]) -> Result<Value, HostError> {
+                Err(HostError::UnknownMember(name.into()))
+            }
+        }
+        let mixed = GpuiHost::new(MixedList);
+        assert_eq!(
+            mixed.eval_list(&Expr::Ident("items".into())),
+            vec!["s".to_owned()]
+        );
+        assert_eq!(
+            mixed.eval_value(&Expr::Ident("missing".into())),
+            Value::Unit
+        );
+        assert!(mixed.with_host_mut(|h| h.call("nope", &[])).is_err());
     }
 }

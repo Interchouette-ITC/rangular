@@ -296,6 +296,10 @@ fn parse_component_path(kind: &str, path: &str) -> Result<proc_macro2::TokenStre
     Ok(quote::quote! { #path })
 }
 
+fn diag_issue(d: &Diagnostic) -> AotIssue {
+    AotIssue::error(d.code, d.message.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,8 +331,4 @@ mod tests {
             "{src}"
         );
     }
-}
-
-fn diag_issue(d: &Diagnostic) -> AotIssue {
-    AotIssue::error(d.code, d.message.clone())
 }

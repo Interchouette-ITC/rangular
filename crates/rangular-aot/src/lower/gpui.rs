@@ -789,6 +789,36 @@ mod tests {
     }
 
     #[test]
+    fn named_projection_without_default_omits_children_param() {
+        let src = r#"<div><rg-content select="header"></rg-content></div>"#;
+        let parsed = parse(src, "named.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "named_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("slot_header:implgpui::IntoElement"),
+            "{}",
+            out.code
+        );
+        assert!(
+            !compact.contains("children:implgpui::IntoElement"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn unmapped_property_binding_is_ignored() {
+        let src = r#"<div [title]="label" [placeholder]="seed"></div>"#;
+        let parsed = parse(src, "props.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "props_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(!out.code.contains("opacity"), "{}", out.code);
+    }
+
+    #[test]
     fn ng_template_outlet_and_unknown_ref() {
         let src = r#"
             <ng-template #row><span>x</span></ng-template>

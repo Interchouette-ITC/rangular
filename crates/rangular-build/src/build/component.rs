@@ -56,11 +56,14 @@ pub fn compile_template_with_backend(
     let source = relative_label(manifest, &html_path);
     let view_name = format!("{}_view", component.name);
     let compiled = if backend == rangular_aot::Backend::Gpui {
-        let sheet = component.scss_path().map(|path| {
-            let scss = fs::read_to_string(&path)
-                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-            rangular_css::compile_scss_to_gpui(&scss)
-        });
+        let sheet = match component.scss_path() {
+            Some(path) => {
+                let scss = fs::read_to_string(&path)
+                    .map_err(|error| format!("read {}: {error}", path.display()))?;
+                Some(rangular_css::compile_scss_to_gpui(&scss))
+            }
+            None => None,
+        };
         let styles = sheet.as_ref();
         if let Some(sheet) = styles
             && !sheet.ok()
@@ -209,6 +212,23 @@ mod tests {
                 .unwrap();
         assert_eq!(name, "panel_view");
         assert!(code.contains("gpui::div"), "{code}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let scss = component_dir.join("panel.scss");
+            fs::write(&scss, ":host { padding: 1px; }").unwrap();
+            let mut perms = fs::metadata(&scss).unwrap().permissions();
+            perms.set_mode(0o000);
+            fs::set_permissions(&scss, perms).unwrap();
+            let err =
+                compile_template_with_backend(&component, temp.path(), rangular_aot::Backend::Gpui)
+                    .unwrap_err();
+            assert!(err.contains("read "), "{err}");
+            let mut perms = fs::metadata(&scss).unwrap().permissions();
+            perms.set_mode(0o644);
+            fs::set_permissions(&scss, perms).unwrap();
+        }
     }
 
     #[test]

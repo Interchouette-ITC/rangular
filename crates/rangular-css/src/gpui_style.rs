@@ -232,14 +232,12 @@ fn parse_selector(selector: &str) -> Result<(GpuiTarget, GpuiPseudo), CssIssue> 
         (selector, GpuiPseudo::None)
     };
 
-    if base.is_empty() && matches!(pseudo, GpuiPseudo::None) {
+    // Bare `:focus` / `:hover` leave an empty base; reject before the vacuous tag match.
+    if base.is_empty() {
         return Err(CssIssue::error(
             "RANG323",
             format!("GPUI style: unsupported selector `{selector}`"),
         ));
-    }
-    if base == ":host" || base.is_empty() && selector.starts_with(":host") {
-        return Ok((GpuiTarget::Host, pseudo));
     }
     if let Some(class) = base.strip_prefix('.') {
         if class.is_empty() || class.contains('.') {
@@ -383,7 +381,15 @@ mod tests {
         assert!(parse_selector(":host-context(x)").is_err());
         assert!(parse_selector(".only").is_ok());
         assert!(parse_selector("div.only").is_err());
-        assert!(parse_selector(":active").is_ok());
+        assert!(parse_selector(":active").is_err());
+        assert!(parse_selector(":focus").is_err());
+        assert!(parse_selector("div, span").is_err());
+        assert!(parse_selector("div span").is_err());
+        assert!(parse_selector("div > span").is_err());
         assert!(next_rule("").is_none());
+        assert!(next_rule("div { color: red").is_none());
+        let nested = next_rule("div { .x { color: red; } }").expect("nested");
+        assert_eq!(nested.0, "div");
+        assert!(nested.1.contains(".x"));
     }
 }
