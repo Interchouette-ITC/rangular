@@ -42,20 +42,20 @@ include!(concat!(env!("OUT_DIR"), "/rangular/panel_view.rs"));
 
 ## Binding matrix
 
-| Construct | Leptos | GPUI |
-| --- | --- | --- |
-| Text / `{{ expr }}` | yes | yes |
-| Elements | HTML tags | `gpui::div` builders |
-| `@if` / `@else` | `<Show>` | `FluentBuilder::when` |
-| `@for` | `<For>` | `.children` from `Host::eval_list` |
-| `(click)` / curated events | `on:` + `web_sys` | `.on_click` + `GpuiHost` |
-| `(input)` / `(change)` / `*Change` | DOM events | not lowered yet (`RANG411`); needed for banana writeback |
-| `[value]` / `[disabled]` / `[checked]` | DOM props | mapped (`value` → child text; `disabled` → opacity; `checked` → ☐/☑) |
-| Banana `[(x)]` | Host get/set | blocked until `(input)` / `(change)` lower; one-way `[value]` / `[checked]` work today |
-| Pipes | yes | yes (same expr pipes) |
-| `rg-content` / named slots | `Children` params | `impl IntoElement` params + `.child` |
-| Component SCSS / `:host` | CSSOM stylesheet | SCSS → `StyleRefinement` fluent chain |
-| Document / `<head>` / SSR / hydration | yes | Leptos only (needs a DOM document) |
+| Construct                              | Leptos            | GPUI                                                                                   |
+| -------------------------------------- | ----------------- | -------------------------------------------------------------------------------------- |
+| Text / `{{ expr }}`                    | yes               | yes                                                                                    |
+| Elements                               | HTML tags         | `gpui::div` builders                                                                   |
+| `@if` / `@else`                        | `<Show>`          | `FluentBuilder::when`                                                                  |
+| `@for`                                 | `<For>`           | `.children` from `Host::eval_list`                                                     |
+| `(click)` / curated events             | `on:` + `web_sys` | `.on_click` + `GpuiHost`                                                               |
+| `(input)` / `(change)` / `*Change`     | DOM events        | not lowered yet (`RANG411`); needed for banana writeback                               |
+| `[value]` / `[disabled]` / `[checked]` | DOM props         | mapped (`value` → child text; `disabled` → opacity; `checked` → ☐/☑)                   |
+| Banana `[(x)]`                         | Host get/set      | blocked until `(input)` / `(change)` lower; one-way `[value]` / `[checked]` work today |
+| Pipes                                  | yes               | yes (same expr pipes)                                                                  |
+| `rg-content` / named slots             | `Children` params | `impl IntoElement` params + `.child`                                                   |
+| Component SCSS / `:host`               | CSSOM stylesheet  | SCSS → `StyleRefinement` fluent chain                                                  |
+| Document / `<head>` / SSR / hydration  | yes               | Leptos only (needs a DOM document)                                                     |
 
 ## SCSS → GPUI
 
