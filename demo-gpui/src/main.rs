@@ -30,15 +30,25 @@ impl Render for DemoRoot {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         shell::shell_view(
             &self.counter,
-            div()
-                .text_color(rgb(0x00f8_fafc))
-                .child("rangular GPUI demo"),
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(counter::counter_view(&self.counter))
-                .child(item_list::item_list_view(&self.items)),
+            || {
+                div()
+                    .text_color(rgb(0x00f8_fafc))
+                    .child("rangular GPUI demo")
+                    .into_any_element()
+            },
+            {
+                let counter = self.counter.clone();
+                let items = self.items.clone();
+                move || {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(counter::counter_view(&counter))
+                        .child(item_list::item_list_view(&items))
+                        .into_any_element()
+                }
+            },
         )
     }
 }

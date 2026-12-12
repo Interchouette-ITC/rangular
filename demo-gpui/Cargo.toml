@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 gpui = "0.3"
-gpui_platform = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 rangular = { path = "../crates/rangular" }
 
 [build-dependencies]

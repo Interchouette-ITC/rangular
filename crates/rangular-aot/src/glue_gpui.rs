@@ -102,44 +102,23 @@ impl<H: Host> GpuiHost<H> {
     }
 
     /// Evaluates `expr` with `@for` implicits (`$index`, item name, …).
+    ///
+    /// Compound expressions (`item + '!'`, `!$first`, ternaries, pipes) keep the
+    /// same [`LoopScope`] for every nested identifier.
     #[must_use]
     pub fn eval_scoped(&self, expr: &Expr, loop_scope: LoopScope<'_>) -> Value {
-        if let Expr::Pipe { expr, name, args } = expr {
-            let left = self.eval_scoped(expr, loop_scope);
-            let arg_vals: Vec<Value> = args
-                .iter()
-                .map(|arg| self.eval_scoped(arg, loop_scope))
-                .collect();
-            return self
-                .pipes
-                .apply(name, &left, &arg_vals)
-                .unwrap_or(Value::Unit);
-        }
-        if let Expr::Ident(name) = expr {
-            if let Some(item_name) = loop_scope.item_name
-                && name == item_name
-                && let Some(val) = loop_scope.item_val
-            {
-                return Value::Str(val.to_owned());
-            }
-            if let (Some(index), Some(count)) = (loop_scope.index, loop_scope.count)
-                && let Some(value) = for_implicit_value(name, index, count)
-            {
-                return value;
-            }
-        }
-        if let Expr::Call { callee, args } = expr
-            && let Expr::Ident(callee_name) = callee.as_ref()
+        if let Expr::Ident(name) = expr
+            && name == "$event"
         {
-            let values: Vec<Value> = args
-                .iter()
-                .map(|arg| self.eval_scoped(arg, loop_scope))
-                .collect();
-            if let Ok(v) = self.host.borrow_mut().call(callee_name, &values) {
-                return v;
-            }
+            return self.event.borrow().clone();
         }
-        self.eval_value(expr)
+        let mut host = self.host.borrow_mut();
+        let mut scoped = ScopedHost {
+            host: &mut *host,
+            loop_scope,
+            event: &self.event,
+        };
+        eval_with_pipes(expr, &mut scoped, &self.pipes).unwrap_or(Value::Unit)
     }
 
     /// Evaluates `expr` to a list of strings for `@for`.
@@ -193,6 +172,18 @@ impl<H: Host> GpuiHost<H> {
         event_name: &str,
         event_value: String,
     ) {
+        self.emit_native_event_call_scoped(name, expr, event_name, event_value, LoopScope::NONE);
+    }
+
+    /// Like [`Self::emit_native_event_call`] with an `@for` row scope for handler args.
+    pub fn emit_native_event_call_scoped(
+        &self,
+        name: &str,
+        expr: &Expr,
+        event_name: &str,
+        event_value: String,
+        loop_scope: LoopScope<'_>,
+    ) {
         if let Some(path) = rangular_parser::banana_set_target(expr) {
             let value = match event_name {
                 "input" => Value::Str(event_value),
@@ -206,12 +197,47 @@ impl<H: Host> GpuiHost<H> {
         let event = Value::from(payload);
         *self.event.borrow_mut() = event.clone();
         let _ = self.host.borrow_mut().set("$event", event);
-        self.emit_call_scoped(name, expr, LoopScope::NONE);
+        self.emit_call_scoped(name, expr, loop_scope);
     }
 
     /// Mutably borrows the inner host (controllers that need to notify GPUI).
     pub fn with_host_mut<R>(&self, f: impl FnOnce(&mut H) -> R) -> R {
         f(&mut *self.host.borrow_mut())
+    }
+}
+
+/// Host adapter that resolves `@for` implicits before delegating to the app host.
+struct ScopedHost<'a, H: Host> {
+    host: &'a mut H,
+    loop_scope: LoopScope<'a>,
+    event: &'a RefCell<Value>,
+}
+
+impl<H: Host> Host for ScopedHost<'_, H> {
+    fn get(&self, name: &str) -> Option<Value> {
+        if name == "$event" {
+            return Some(self.event.borrow().clone());
+        }
+        if let Some(item_name) = self.loop_scope.item_name
+            && name == item_name
+            && let Some(val) = self.loop_scope.item_val
+        {
+            return Some(Value::Str(val.to_owned()));
+        }
+        if let (Some(index), Some(count)) = (self.loop_scope.index, self.loop_scope.count)
+            && let Some(value) = for_implicit_value(name, index, count)
+        {
+            return Some(value);
+        }
+        self.host.get(name)
+    }
+
+    fn set(&mut self, name: &str, value: Value) -> Result<(), rangular_host::HostError> {
+        self.host.set(name, value)
+    }
+
+    fn call(&mut self, name: &str, args: &[Value]) -> Result<Value, rangular_host::HostError> {
+        self.host.call(name, args)
     }
 }
 
@@ -319,6 +345,30 @@ mod tests {
             },
         );
         assert!(!host.eval_bool(&Expr::Ident("visible".into())));
+    }
+
+    #[test]
+    fn scoped_compound_expressions_resolve_loop_idents() {
+        let host = GpuiHost::new(Probe::default());
+        let scope = LoopScope {
+            item_name: Some("item"),
+            item_val: Some("ab"),
+            index: Some(0),
+            count: Some(2),
+        };
+        let expr = Expr::Binary {
+            op: rangular_expr::BinOp::Add,
+            left: Box::new(Expr::Ident("item".into())),
+            right: Box::new(Expr::Lit(Literal::Str("!".into()))),
+        };
+        assert_eq!(host.prop_str_scoped(&expr, scope), "ab!");
+        assert!(!host.eval_truthy_scoped(
+            &Expr::Unary {
+                op: rangular_expr::UnOp::Not,
+                expr: Box::new(Expr::Ident("$first".into())),
+            },
+            scope
+        ));
     }
 
     #[test]

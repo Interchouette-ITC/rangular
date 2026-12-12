@@ -50,23 +50,28 @@ impl GpuiStyleSheet {
     }
 
     /// Declarations for `tag` in the base (non-pseudo) state, including `:host` when `as_host`.
+    ///
+    /// Matching rules are ordered by ascending specificity (`:host` < tag < class), then
+    /// source order, so later / more-specific declarations win when emitted as a chain.
     #[must_use]
     pub fn decls_for(&self, tag: &str, classes: &[&str], as_host: bool) -> Vec<&GpuiDecl> {
-        let mut out = Vec::new();
-        for rule in &self.rules {
+        let mut matched: Vec<(u8, usize, &GpuiDecl)> = Vec::new();
+        for (source_idx, rule) in self.rules.iter().enumerate() {
             if rule.pseudo != GpuiPseudo::None {
                 continue;
             }
-            let matches = match &rule.target {
-                GpuiTarget::Host => as_host,
-                GpuiTarget::Tag(t) => t.eq_ignore_ascii_case(tag),
-                GpuiTarget::Class(c) => classes.contains(&c.as_str()),
+            let specificity = match &rule.target {
+                GpuiTarget::Host if as_host => 0u8,
+                GpuiTarget::Tag(t) if t.eq_ignore_ascii_case(tag) => 1,
+                GpuiTarget::Class(c) if classes.contains(&c.as_str()) => 2,
+                _ => continue,
             };
-            if matches {
-                out.extend(rule.decls.iter());
+            for decl in &rule.decls {
+                matched.push((specificity, source_idx, decl));
             }
         }
-        out
+        matched.sort_by_key(|(spec, idx, _)| (*spec, *idx));
+        matched.into_iter().map(|(_, _, decl)| decl).collect()
     }
 }
 
@@ -240,7 +245,12 @@ fn parse_selector(selector: &str) -> Result<(GpuiTarget, GpuiPseudo), CssIssue> 
         ));
     }
     if let Some(class) = base.strip_prefix('.') {
-        if class.is_empty() || class.contains('.') {
+        if class.is_empty()
+            || class.contains('.')
+            || !class
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
             return Err(CssIssue::error(
                 "RANG323",
                 format!("GPUI style: unsupported class selector `{selector}`"),
@@ -386,10 +396,20 @@ mod tests {
         assert!(parse_selector("div, span").is_err());
         assert!(parse_selector("div span").is_err());
         assert!(parse_selector("div > span").is_err());
+        assert!(parse_selector(".primary[data-x]").is_err());
         assert!(next_rule("").is_none());
         assert!(next_rule("div { color: red").is_none());
         let nested = next_rule("div { .x { color: red; } }").expect("nested");
         assert_eq!(nested.0, "div");
         assert!(nested.1.contains(".x"));
+    }
+
+    #[test]
+    fn class_specificity_overrides_tag() {
+        let sheet =
+            parse_flat_css_to_gpui(".primary { color: #ffffff; } button { color: #000000; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let decls = sheet.decls_for("button", &["primary"], false);
+        assert_eq!(decls.last().map(|d| d.value.as_str()), Some("#ffffff"));
     }
 }

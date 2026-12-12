@@ -4,13 +4,17 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use rangular_css::{GpuiDecl, GpuiStyleSheet};
 
+use crate::error::AotIssue;
+
 /// Build a fluent style token chain for `tag` using `sheet` (and optional host/class context).
-#[must_use]
-pub fn style_chain_for(
+///
+/// Unmapped declarations append `RANG324` issues.
+pub fn style_chain_for_reporting(
     sheet: Option<&GpuiStyleSheet>,
     tag: &str,
     classes: &[&str],
     as_host: bool,
+    issues: &mut Vec<AotIssue>,
 ) -> TokenStream {
     let Some(sheet) = sheet else {
         return TokenStream::new();
@@ -20,6 +24,14 @@ pub fn style_chain_for(
     for decl in decls {
         if let Some(tokens) = decl_tokens(decl) {
             out.extend(tokens);
+        } else {
+            issues.push(AotIssue::error(
+                "RANG324",
+                format!(
+                    "GPUI style: no mapping for `{}: {}`",
+                    decl.property, decl.value
+                ),
+            ));
         }
     }
     out
@@ -31,12 +43,14 @@ fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
     match prop {
         "display" => match value {
             "flex" | "block" | "grid" => Some(quote! { .flex() }),
-            "none" => Some(quote! { .invisible() }),
+            "none" => Some(quote! { .hidden() }),
             _ => None,
         },
         "flex-direction" => match value {
-            "column" | "column-reverse" => Some(quote! { .flex_col() }),
-            "row" | "row-reverse" => Some(quote! { .flex_row() }),
+            "column" => Some(quote! { .flex_col() }),
+            "column-reverse" => Some(quote! { .flex_col_reverse() }),
+            "row" => Some(quote! { .flex_row() }),
+            "row-reverse" => Some(quote! { .flex_row_reverse() }),
             _ => None,
         },
         "align-items" => match value {
@@ -79,7 +93,8 @@ fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
         "border-radius" => {
             length_method("rounded", value).or_else(|| Some(quote! { .rounded_md() }))
         }
-        "border" | "border-width" => Some(quote! { .border_1() }),
+        "border-width" => border_width_tokens(value),
+        "border" => border_shorthand_tokens(value),
         "border-color" => color_method("border_color", value),
         "font-size" => Some(parse_px(value).map_or_else(
             || quote! { .text_base() },
@@ -107,6 +122,31 @@ fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
         },
         _ => None,
     }
+}
+
+fn border_width_tokens(value: &str) -> Option<TokenStream> {
+    let px = parse_px(value)?;
+    if px == 0.0 {
+        return Some(quote! { .border_0() });
+    }
+    if (px - 1.0).abs() < f32::EPSILON {
+        return Some(quote! { .border_1() });
+    }
+    if (px - 2.0).abs() < f32::EPSILON {
+        return Some(quote! { .border_2() });
+    }
+    if (px - 4.0).abs() < f32::EPSILON {
+        return Some(quote! { .border_4() });
+    }
+    Some(quote! { .border(gpui::px(#px)) })
+}
+
+fn border_shorthand_tokens(value: &str) -> Option<TokenStream> {
+    if value.trim() == "none" {
+        return Some(quote! { .border_0() });
+    }
+    let first = value.split_whitespace().next()?;
+    border_width_tokens(first)
 }
 
 fn length_method(method: &str, value: &str) -> Option<TokenStream> {
@@ -167,7 +207,9 @@ mod tests {
     fn emits_padding_and_color_from_sheet() {
         let sheet = compile_scss_to_gpui(":host { padding: 12px; color: #ffffff; }");
         assert!(sheet.ok(), "{:?}", sheet.issues);
-        let tokens = style_chain_for(Some(&sheet), "div", &[], true);
+        let mut issues = Vec::new();
+        let tokens = style_chain_for_reporting(Some(&sheet), "div", &[], true, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
         let src = tokens.to_string();
         assert!(src.contains("px"), "{src}");
         assert!(src.contains("rgb"), "{src}");
@@ -179,7 +221,9 @@ mod tests {
 
     #[test]
     fn empty_sheet_emits_nothing() {
-        assert!(style_chain_for(None, "div", &[], true).is_empty());
+        let mut issues = Vec::new();
+        assert!(style_chain_for_reporting(None, "div", &[], true, &mut issues).is_empty());
+        assert_eq!(issues, []);
     }
 
     #[test]
@@ -265,19 +309,24 @@ mod tests {
     fn class_target_applies_on_matching_element() {
         let sheet = compile_scss_to_gpui(".primary { font-weight: 700; }");
         assert!(sheet.ok(), "{:?}", sheet.issues);
-        let hit = style_chain_for(Some(&sheet), "button", &["primary"], false).to_string();
+        let mut issues = Vec::new();
+        let hit =
+            style_chain_for_reporting(Some(&sheet), "button", &["primary"], false, &mut issues)
+                .to_string();
+        assert!(issues.is_empty(), "{issues:?}");
         assert!(hit.contains("FontWeight"), "{hit}");
-        let miss = style_chain_for(Some(&sheet), "button", &[], false);
+        let miss = style_chain_for_reporting(Some(&sheet), "button", &[], false, &mut issues);
         assert!(miss.is_empty(), "{miss}");
     }
 
     #[test]
-    fn skips_decls_without_gpui_mapping() {
-        // `line-height` is accepted by the CSS bridge but has no emit mapping yet.
+    fn reports_decls_without_gpui_mapping() {
         let sheet = compile_scss_to_gpui("div { line-height: 1.5; display: contents; }");
         assert!(sheet.ok(), "{:?}", sheet.issues);
-        let tokens = style_chain_for(Some(&sheet), "div", &[], false);
+        let mut issues = Vec::new();
+        let tokens = style_chain_for_reporting(Some(&sheet), "div", &[], false, &mut issues);
         assert!(tokens.is_empty(), "{tokens}");
+        assert!(issues.iter().any(|i| i.code == "RANG324"), "{issues:?}");
         assert!(
             decl_tokens(&GpuiDecl {
                 property: "display".into(),
