@@ -49,9 +49,9 @@ include!(concat!(env!("OUT_DIR"), "/rangular/panel_view.rs"));
 | `@if` / `@else` | `<Show>` | `FluentBuilder::when` |
 | `@for` | `<For>` | `.children` from `Host::eval_list` |
 | `(click)` / curated events | `on:` + `web_sys` | `.on_click` + `GpuiHost` |
-| `(input)` / `(change)` / `*Change` | DOM events | refused (`RANG411`) |
-| `[value]` / `[disabled]` | DOM props | mapped (`value` → child text; `disabled` → opacity); other `[prop]` ignored |
-| Banana `[(x)]` | Host get/set | fails build (`RANG411` on writeback event); for text display use one-way `[value]` only |
+| `(input)` / `(change)` / `*Change` | DOM events | not lowered yet (`RANG411`); needed for banana writeback |
+| `[value]` / `[disabled]` / `[checked]` | DOM props | mapped (`value` → child text; `disabled` → opacity; `checked` → ☐/☑) |
+| Banana `[(x)]` | Host get/set | blocked until `(input)` / `(change)` lower; one-way `[value]` / `[checked]` work today |
 | Pipes | yes | yes (same expr pipes) |
 | `rg-content` / named slots | `Children` params | `impl IntoElement` params + `.child` |
 | Component SCSS / `:host` | CSSOM stylesheet | SCSS → `StyleRefinement` fluent chain |

@@ -578,6 +578,17 @@ fn lower_element_attrs(
                     prop_tokens.extend(quote! {
                         .child(host.prop_str_scoped(&#ex, #loop_scope))
                     });
+                } else if name == "checked" {
+                    let ex = hoist.hoist_expr(expr);
+                    prop_tokens.extend(quote! {
+                        .child(
+                            if host.eval_bool_scoped(&#ex, #loop_scope) {
+                                "☑"
+                            } else {
+                                "☐"
+                            },
+                        )
+                    });
                 }
             }
             Attr::Class { name, expr, .. } => {
@@ -972,7 +983,7 @@ mod tests {
     #[test]
     fn input_attrs_events_and_else_branch() {
         let src = r#"
-            <input [value]="seed" [disabled]="locked" [class.active]="on" />
+            <input [value]="seed" [disabled]="locked" [checked]="on" [class.active]="on" />
             <button type="button" (click)="onClick()">Go</button>
             <button type="button" (focus)="onFocus()">Bad</button>
             @if (visible) {
@@ -989,6 +1000,11 @@ mod tests {
         assert!(compact.contains("border_1"), "{}", out.code);
         assert!(compact.contains("eval_bool_scoped"), "{}", out.code);
         assert!(compact.contains("prop_str_scoped"), "{}", out.code);
+        assert!(
+            compact.contains("\"☑\"") || out.code.contains("☑"),
+            "{}",
+            out.code
+        );
         assert!(compact.contains("FontWeight::BOLD"), "{}", out.code);
         assert!(compact.contains("__rangular_cond"), "{}", out.code);
         assert!(compact.contains("when(!__rangular_cond"), "{}", out.code);
