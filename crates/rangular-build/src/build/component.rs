@@ -37,16 +37,43 @@ pub fn discover(root: &Path, allow_empty: bool) -> Result<Vec<Component>, String
     Ok(components)
 }
 
+#[cfg(test)]
 pub fn compile_template(
     component: &Component,
     manifest: &Path,
+) -> Result<(String, String), String> {
+    compile_template_with_backend(component, manifest, rangular_aot::Backend::Leptos)
+}
+
+pub fn compile_template_with_backend(
+    component: &Component,
+    manifest: &Path,
+    backend: rangular_aot::Backend,
 ) -> Result<(String, String), String> {
     let html_path = component.directory.join(format!("{}.html", component.name));
     let html = fs::read_to_string(&html_path)
         .map_err(|error| format!("read {}: {error}", html_path.display()))?;
     let source = relative_label(manifest, &html_path);
     let view_name = format!("{}_view", component.name);
-    let compiled = rangular_aot::compile_named(&html, &source, &view_name);
+    let compiled = if backend == rangular_aot::Backend::Gpui {
+        let sheet = match component.scss_path() {
+            Some(path) => {
+                let scss = fs::read_to_string(&path)
+                    .map_err(|error| format!("read {}: {error}", path.display()))?;
+                Some(rangular_css::compile_scss_to_gpui(&scss))
+            }
+            None => None,
+        };
+        let styles = sheet.as_ref();
+        if let Some(sheet) = styles
+            && !sheet.ok()
+        {
+            return Err(format!("{source} styles: {:?}", sheet.issues));
+        }
+        rangular_aot::compile_named_gpui_with_styles(&html, &source, &view_name, styles)
+    } else {
+        rangular_aot::compile_named_with_backend(&html, &source, &view_name, backend)
+    };
     if !compiled.ok() {
         return Err(format!("{source}: {:?}", compiled.issues));
     }
@@ -69,7 +96,9 @@ fn file_name(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Component, compile_template, discover, relative_label};
+    use super::{
+        Component, compile_template, compile_template_with_backend, discover, relative_label,
+    };
     use crate::test_support::TempDir;
     use std::fs;
 
@@ -139,6 +168,67 @@ mod tests {
                 .unwrap_err()
                 .contains("read ")
         );
+    }
+
+    #[test]
+    fn compiles_gpui_template_with_scss_and_rejects_bad_styles() {
+        let temp = TempDir::new();
+        let component_dir = temp.path().join("components/panel");
+        fs::create_dir_all(&component_dir).unwrap();
+        let component = Component {
+            name: "panel".into(),
+            directory: component_dir.clone(),
+        };
+        fs::write(
+            component_dir.join("panel.html"),
+            "<button type=\"button\">Go</button>",
+        )
+        .unwrap();
+        fs::write(
+            component_dir.join("panel.scss"),
+            ":host { padding: 8px; } button { color: #ffffff; }",
+        )
+        .unwrap();
+        let (name, code) =
+            compile_template_with_backend(&component, temp.path(), rangular_aot::Backend::Gpui)
+                .unwrap();
+        assert_eq!(name, "panel_view");
+        assert!(code.contains("gpui::div"), "{code}");
+        assert!(code.contains("rgb") || code.contains("px"), "{code}");
+
+        fs::write(
+            component_dir.join("panel.scss"),
+            "div { filter: blur(1px); }",
+        )
+        .unwrap();
+        let err =
+            compile_template_with_backend(&component, temp.path(), rangular_aot::Backend::Gpui)
+                .unwrap_err();
+        assert!(err.contains("styles") || err.contains("RANG"), "{err}");
+
+        fs::remove_file(component_dir.join("panel.scss")).unwrap();
+        let (name, code) =
+            compile_template_with_backend(&component, temp.path(), rangular_aot::Backend::Gpui)
+                .unwrap();
+        assert_eq!(name, "panel_view");
+        assert!(code.contains("gpui::div"), "{code}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let scss = component_dir.join("panel.scss");
+            fs::write(&scss, ":host { padding: 1px; }").unwrap();
+            let mut perms = fs::metadata(&scss).unwrap().permissions();
+            perms.set_mode(0o000);
+            fs::set_permissions(&scss, perms).unwrap();
+            let err =
+                compile_template_with_backend(&component, temp.path(), rangular_aot::Backend::Gpui)
+                    .unwrap_err();
+            assert!(err.contains("read "), "{err}");
+            let mut perms = fs::metadata(&scss).unwrap().permissions();
+            perms.set_mode(0o644);
+            fs::set_permissions(&scss, perms).unwrap();
+        }
     }
 
     #[test]

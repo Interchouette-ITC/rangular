@@ -218,7 +218,13 @@ fn handles_components_without_scss_in_the_compiler_helper() {
     .unwrap();
     let components = discover(&temp.path().join("components"), false).unwrap();
     let mut css = String::new();
-    let output = compile_components(&components, temp.path(), &mut css).unwrap();
+    let output = compile_components(
+        &components,
+        temp.path(),
+        &mut css,
+        rangular_aot::Backend::Leptos,
+    )
+    .unwrap();
     assert_eq!(output.len(), 1);
     assert_eq!(css, "");
 }
@@ -262,6 +268,23 @@ fn write_document_package(root: &std::path::Path) {
     );
     write(root, "src/document/body.html", BODY_HTML);
     write(root, "src/document/body.scss", "main { padding: 1px; }");
+}
+
+#[test]
+fn gpui_backend_rejects_document_templates() {
+    let manifest = TempDir::new();
+    let out = TempDir::new();
+    write_document_package(manifest.path());
+    let err = run_at(
+        &document_config().backend(rangular_aot::Backend::Gpui),
+        manifest.path(),
+        out.path(),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("GPUI backend does not compile document"),
+        "{err}"
+    );
 }
 
 #[test]

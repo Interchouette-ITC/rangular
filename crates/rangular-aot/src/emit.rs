@@ -1,7 +1,9 @@
 use rangular_parser::{Diagnostic, builtin_tag_io, classify_bindings, parse, parse_head_template};
 
 use crate::error::{AotIssue, EmitResult, EmitTokens};
-use crate::lower::{HeadComponentPaths, emit_rust_tokens_with_head_mode};
+use crate::lower::{HeadComponentPaths, emit_for_backend};
+
+pub use crate::lower::Backend;
 
 /// Leptos component paths used to opt a generated head view into a document
 /// integration's title, metadata, and link lifecycle.
@@ -43,7 +45,32 @@ pub fn compile(source: &str, fn_name: &str) -> EmitResult {
 
 #[must_use]
 pub fn compile_named(source: &str, file: &str, fn_name: &str) -> EmitResult {
-    compile_named_with_mode(source, file, fn_name, false)
+    compile_named_with_backend(source, file, fn_name, Backend::Leptos)
+}
+
+/// Compiles a template for the selected UI backend (`Leptos` or `Gpui`).
+///
+/// Prefer [`compile_named`] when targeting Leptos. Head templates must use
+/// [`Backend::Leptos`]; GPUI returns `RANG410` for head mode.
+#[must_use]
+pub fn compile_named_with_backend(
+    source: &str,
+    file: &str,
+    fn_name: &str,
+    backend: Backend,
+) -> EmitResult {
+    compile_named_with_options(source, file, fn_name, false, None, backend, None)
+}
+
+/// Compiles a template for GPUI with an optional SCSS-derived style sheet.
+#[must_use]
+pub fn compile_named_gpui_with_styles(
+    source: &str,
+    file: &str,
+    fn_name: &str,
+    styles: Option<&rangular_css::GpuiStyleSheet>,
+) -> EmitResult {
+    compile_named_with_options(source, file, fn_name, false, None, Backend::Gpui, styles)
 }
 
 /// Compiles a Rangular document-head template with head-specific validation.
@@ -79,7 +106,15 @@ pub fn compile_head_named_with_adapter(
             };
         }
     };
-    compile_named_with_options(source, file, fn_name, true, Some(adapter))
+    compile_named_with_options(
+        source,
+        file,
+        fn_name,
+        true,
+        Some(adapter),
+        Backend::Leptos,
+        None,
+    )
 }
 
 /// Compiles a head template to caller-supplied Leptos lifecycle components.
@@ -119,11 +154,19 @@ pub fn compile_head_tokens_named_with_adapter(
             };
         }
     };
-    compile_tokens_named_with_options(source, file, fn_name, true, Some(adapter))
+    compile_tokens_named_with_options(source, file, fn_name, true, Some(adapter), Backend::Leptos)
 }
 
 fn compile_named_with_mode(source: &str, file: &str, fn_name: &str, head_mode: bool) -> EmitResult {
-    compile_named_with_options(source, file, fn_name, head_mode, None)
+    compile_named_with_options(
+        source,
+        file,
+        fn_name,
+        head_mode,
+        None,
+        Backend::Leptos,
+        None,
+    )
 }
 
 fn compile_named_with_options(
@@ -132,6 +175,8 @@ fn compile_named_with_options(
     fn_name: &str,
     head_mode: bool,
     head_adapter: Option<HeadComponentPaths>,
+    backend: Backend,
+    styles: Option<&rangular_css::GpuiStyleSheet>,
 ) -> EmitResult {
     let mut parsed = if head_mode {
         parse_head_template(source, file)
@@ -151,8 +196,14 @@ fn compile_named_with_options(
         };
     }
     classify_bindings(&mut parsed.template, &builtin_tag_io());
-    let mut out =
-        emit_rust_tokens_with_head_mode(&parsed.template, fn_name, head_mode, head_adapter);
+    let mut out = match (backend, styles) {
+        (Backend::Gpui, styles) => {
+            crate::lower::emit_gpui_tokens_with_styles(&parsed.template, fn_name, styles)
+        }
+        (Backend::Leptos, _) => {
+            emit_for_backend(&parsed.template, fn_name, backend, head_mode, head_adapter)
+        }
+    };
     let code = crate::print::tokens_to_rust_source(&out.tokens);
     issues.append(&mut out.issues);
     EmitResult { code, issues }
@@ -166,6 +217,17 @@ pub fn compile_tokens(source: &str, fn_name: &str) -> EmitTokens {
 #[must_use]
 pub fn compile_tokens_named(source: &str, file: &str, fn_name: &str) -> EmitTokens {
     compile_tokens_named_with_mode(source, file, fn_name, false)
+}
+
+/// Compiles a template to tokens for the selected UI backend.
+#[must_use]
+pub fn compile_tokens_named_with_backend(
+    source: &str,
+    file: &str,
+    fn_name: &str,
+    backend: Backend,
+) -> EmitTokens {
+    compile_tokens_named_with_options(source, file, fn_name, false, None, backend)
 }
 
 #[must_use]
@@ -185,7 +247,7 @@ fn compile_tokens_named_with_mode(
     fn_name: &str,
     head_mode: bool,
 ) -> EmitTokens {
-    compile_tokens_named_with_options(source, file, fn_name, head_mode, None)
+    compile_tokens_named_with_options(source, file, fn_name, head_mode, None, Backend::Leptos)
 }
 
 fn compile_tokens_named_with_options(
@@ -194,6 +256,7 @@ fn compile_tokens_named_with_options(
     fn_name: &str,
     head_mode: bool,
     head_adapter: Option<HeadComponentPaths>,
+    backend: Backend,
 ) -> EmitTokens {
     let mut parsed = if head_mode {
         parse_head_template(source, file)
@@ -213,7 +276,7 @@ fn compile_tokens_named_with_options(
         };
     }
     classify_bindings(&mut parsed.template, &builtin_tag_io());
-    emit_rust_tokens_with_head_mode(&parsed.template, fn_name, head_mode, head_adapter)
+    emit_for_backend(&parsed.template, fn_name, backend, head_mode, head_adapter)
 }
 
 fn parse_component_path(kind: &str, path: &str) -> Result<proc_macro2::TokenStream, AotIssue> {
@@ -235,4 +298,37 @@ fn parse_component_path(kind: &str, path: &str) -> Result<proc_macro2::TokenStre
 
 fn diag_issue(d: &Diagnostic) -> AotIssue {
     AotIssue::error(d.code, d.message.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rangular_css::compile_scss_to_gpui;
+
+    #[test]
+    fn compile_named_gpui_with_styles_applies_sheet() {
+        let sheet = compile_scss_to_gpui(":host { padding: 8px; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = compile_named_gpui_with_styles(
+            "<div>Hi</div>",
+            "styled.html",
+            "styled_view",
+            Some(&sheet),
+        );
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("gpui::div"), "{}", out.code);
+        assert!(out.code.contains("px"), "{}", out.code);
+    }
+
+    #[test]
+    fn compile_tokens_named_with_backend_gpui() {
+        let tokens =
+            compile_tokens_named_with_backend("<span>x</span>", "t.html", "t_view", Backend::Gpui);
+        assert!(tokens.ok(), "{:?}", tokens.issues);
+        let src = crate::print::tokens_to_rust_source(&tokens.tokens);
+        assert!(
+            src.contains("IntoElement") || src.contains("gpui::div"),
+            "{src}"
+        );
+    }
 }

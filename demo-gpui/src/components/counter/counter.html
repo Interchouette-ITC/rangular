@@ -1,0 +1,8 @@
+<div class="panel">
+  @if (visible) {
+    <p>{{ label }}</p>
+    <button type="button" (click)="onClick()">Hide label</button>
+  } @else {
+    <button type="button" (click)="onClick()">Show label</button>
+  }
+</div>

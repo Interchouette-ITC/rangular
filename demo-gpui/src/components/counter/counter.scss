@@ -1,0 +1,18 @@
+:host {
+  padding: 16px;
+  background-color: #1e293b;
+  color: #f8fafc;
+  border-radius: 8px;
+  gap: 12px;
+}
+
+button {
+  background-color: #2563eb;
+  color: #f8fafc;
+  border-radius: 6px;
+  padding: 8px;
+}
+
+button:hover {
+  opacity: 0.9;
+}

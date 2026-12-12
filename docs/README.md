@@ -66,18 +66,18 @@ flowchart LR
   leptos --> dom
 ```
 
-| Piece                | Role today                                                                      |
-| -------------------- | ------------------------------------------------------------------------------- |
-| Language             | v0.1 contract in [`SPEC.md`](SPEC.md)                                 |
-| Parser / expr / host | Core subset                                                                     |
-| Public entry point   | `rangular` facade (`rangular::{aot, css, expr, host, macros, parser, runtime}`) |
-| Build support        | `rangular-build` (separate build dependency for `build.rs`)                     |
-| AOT                  | `rangular::aot` + `rangular::macros`                                            |
-| Runtime              | `rangular::runtime` (parity / tooling)                                          |
+| Piece                | Role today                                                                       |
+| -------------------- | -------------------------------------------------------------------------------- |
+| Language             | v0.1 contract in [`SPEC.md`](SPEC.md)                                            |
+| Parser / expr / host | Core subset                                                                      |
+| Public entry point   | `rangular` facade (`rangular::{aot, css, expr, host, macros, parser, runtime}`)  |
+| Build support        | `rangular-build` (separate build dependency for `build.rs`)                      |
+| AOT                  | `rangular::aot` + `rangular::macros`                                             |
+| Runtime              | `rangular::runtime` (parity / tooling)                                           |
 | SCSS                 | `rangular::css` (`compile_scss` or encapsulate; Bootstrap utilities stay global) |
-| Registry             | Component tags + typed `provide` / `inject`                                     |
-| Growth               | Fixture corpus in [`tests/fixtures/`](../tests/fixtures/) (tests; not the demo) |
-| Demo                 | [`demo-leptos/`](../demo-leptos/) dogfoods AOT with its own panels                           |
+| Registry             | Component tags + typed `provide` / `inject`                                      |
+| Growth               | Fixture corpus in [`tests/fixtures/`](../tests/fixtures/) (tests; not the demo)  |
+| Demo                 | [`demo-leptos/`](../demo-leptos/) dogfoods AOT with its own panels               |
 
 Layers: `tests/fixtures/` is the language growth corpus for crate tests; `demo-leptos/` is an independent dogfood app with its own panels; other rangular apps live out of this tree.
 
@@ -125,15 +125,15 @@ Generated code refers to Rangular only through `rangular::...` paths, so the
 facade is all your crate needs at runtime. Import from the facade in your own
 code too:
 
-| Facade module       | Typical use                                                    |
-| ------------------- | -------------------------------------------------------------- |
-| `rangular::host`    | `Host`, `HostError`, `Value`, `EventPayload`, validators       |
+| Facade module       | Typical use                                                       |
+| ------------------- | ----------------------------------------------------------------- |
+| `rangular::host`    | `Host`, `HostError`, `Value`, `EventPayload`, validators          |
 | `rangular::aot`     | `HostCell` for generated views; `compile_named` for custom builds |
-| `rangular::expr`    | Expression AST, evaluation, `PipeRegistry` for custom pipes    |
-| `rangular::css`     | `compile_scss` / `encapsulate` for custom style pipelines      |
-| `rangular::macros`  | `rangular_template!` (includes generated views)                |
-| `rangular::parser`  | Template parser and diagnostics, for tooling                   |
-| `rangular::runtime` | Runtime interpreter for tests and tooling                      |
+| `rangular::expr`    | Expression AST, evaluation, `PipeRegistry` for custom pipes       |
+| `rangular::css`     | `compile_scss` / `encapsulate` for custom style pipelines         |
+| `rangular::macros`  | `rangular_template!` (includes generated views)                   |
+| `rangular::parser`  | Template parser and diagnostics, for tooling                      |
+| `rangular::runtime` | Runtime interpreter for tests and tooling                         |
 
 The facade also exports the component `Registry` and `VERSION`.
 `rangular-build` is **not** re-exported by the facade: Cargo build scripts can
@@ -363,11 +363,11 @@ Each registered template generates `OUT_DIR/rangular/<file-stem>_view.rs`
 (`document.html` → `document_view`), next to the component views. All three are
 optional:
 
-| Role         | Compiler                                       | Sibling `<stem>.scss` |
-| ------------ | ---------------------------------------------- | --------------------- |
-| `document()` | regular (`compile_named`), leading doctype OK  | compiled              |
-| `head()`     | head (`compile_head_named`), `RANG403` rules   | ignored               |
-| `body()`     | regular (`compile_named`)                      | compiled              |
+| Role         | Compiler                                      | Sibling `<stem>.scss` |
+| ------------ | --------------------------------------------- | --------------------- |
+| `document()` | regular (`compile_named`), leading doctype OK | compiled              |
+| `head()`     | head (`compile_head_named`), `RANG403` rules  | ignored               |
+| `body()`     | regular (`compile_named`)                     | compiled              |
 
 Stylesheets are written in order: global, document, body, then components.
 `.head_adapter(HeadComponentAdapter::new(title, meta, link))` compiles head
@@ -489,19 +489,19 @@ Upgrading from 1.0.5 or earlier: generated views now reference
 | Markup out of Rust | External templates; no component `view!` in controllers |
 | Familiar authoring | Angular-shaped bindings, `@if` / `@for`, component CSS  |
 | Web-native         | [Leptos](https://leptos.dev/) CSR, SSR, and hydration   |
+| Native GPU         | [GPUI](https://gpui.rs) AOT backend (`Backend::Gpui`)   |
 | Safe parsing       | Diagnostics on bad input; no panic on template text     |
 
 ## Rendering targets
 
-Generated views are ordinary Leptos components, so the target is chosen by the
-Leptos feature your crate enables. Native desktop widget toolkits (egui, iced,
-GTK, and similar) are **out of scope**; see [`SPEC.md`](SPEC.md).
+| Target                        | How                                                     | Tested in this repository                                                          |
+| ----------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Browser CSR (Trunk / wasm)    | Leptos `csr`                                            | `demo-leptos` Trunk build and wasm Clippy (`make demo-check`, `make demo-build`)   |
+| Server rendering (native SSR) | Leptos `ssr`                                            | Consumer fixture renders exact document and component HTML (`make test`)           |
+| SSR + browser hydration       | Leptos `ssr` / `hydrate`                                | Native SSR output hydrated in headless Chrome (`make test-hydration`)              |
+| Native GPU window             | GPUI (`compile_named_with_backend(..., Backend::Gpui)`) | `demo-gpui` Clippy / build (`make demo-gpui-check`); interactive: `make demo-gpui` |
 
-| Target                         | Leptos feature        | Tested in this repository                                                              |
-| ------------------------------ | --------------------- | -------------------------------------------------------------------------------------- |
-| Browser CSR (Trunk / wasm)     | `csr`                 | `demo-leptos` Trunk build and wasm Clippy (`make demo-check`, `make demo-build`)       |
-| Server rendering (native SSR)  | `ssr`                 | Consumer fixture renders exact document and component HTML (`make test`)              |
-| SSR + browser hydration        | `ssr` / `hydrate`     | Native SSR output hydrated in headless Chrome; node reuse, events, updates (`make test-hydration`) |
+GPUI binding matrix, SCSS → style builders, and projection: [`GPUI.md`](GPUI.md).
 
 Server and browser builds must use the same template and equivalent initial
 host state. Details: [`SPEC.md`](SPEC.md#server-rendering-and-hydration).
@@ -562,6 +562,7 @@ make check   # cargo check --workspace
 make lint    # fmt + clippy
 make test    # workspace tests (includes parity and the facade-only consumer)
 make test-hydration  # native SSR + headless Chrome hydration (needs chromedriver)
+make demo-gpui-check # native GPUI demo Clippy (compile smoke; no display)
 make ci      # lint + test + no-panic garbage fixtures
 ```
 
@@ -570,17 +571,17 @@ How to add fixtures: [`../tests/fixtures/README.md`](../tests/fixtures/README.md
 
 ## Workspace
 
-| Package            | Role                                         | Depend on it?            |
-| ------------------ | -------------------------------------------- | ------------------------ |
-| `rangular`         | Facade + component registry                  | **Yes** (`[dependencies]`) |
+| Package            | Role                                         | Depend on it?                    |
+| ------------------ | -------------------------------------------- | -------------------------------- |
+| `rangular`         | Facade + component registry                  | **Yes** (`[dependencies]`)       |
 | `rangular-build`   | `build.rs` templates + SCSS compilation      | **Yes** (`[build-dependencies]`) |
-| `rangular-parser`  | HTML + Angular syntax → AST                  | No (`rangular::parser`)  |
-| `rangular-expr`    | Expression AST and evaluation                | No (`rangular::expr`)    |
-| `rangular-css`     | Component SCSS, `:host`, encapsulation       | No (`rangular::css`)     |
-| `rangular-host`    | get / set / call / events                    | No (`rangular::host`)    |
-| `rangular-aot`     | Compile-time lowering to Leptos              | No (`rangular::aot`)     |
-| `rangular-macros`  | `rangular_template!` (includes build output) | No (`rangular::macros`)  |
-| `rangular-runtime` | Interpret AST at runtime                     | No (`rangular::runtime`) |
+| `rangular-parser`  | HTML + Angular syntax → AST                  | No (`rangular::parser`)          |
+| `rangular-expr`    | Expression AST and evaluation                | No (`rangular::expr`)            |
+| `rangular-css`     | Component SCSS, `:host`, encapsulation       | No (`rangular::css`)             |
+| `rangular-host`    | get / set / call / events                    | No (`rangular::host`)            |
+| `rangular-aot`     | Compile-time lowering to Leptos or GPUI      | No (`rangular::aot`)             |
+| `rangular-macros`  | `rangular_template!` (includes build output) | No (`rangular::macros`)          |
+| `rangular-runtime` | Interpret AST at runtime                     | No (`rangular::runtime`)         |
 
 Release and crates.io publication steps: [`RELEASING.md`](RELEASING.md).
 
@@ -594,7 +595,7 @@ Shipped on `dev` (fixture-backed):
 - [x] Typed `$event` / `EventPayload` on the Host
 - [x] Component Input / Output on registered tags
 - [x] Pipes (`uppercase`, `lowercase`, `number`, `json` + custom registry)
-- [x] Two-way banana `[(prop)]` (Host `get` / `set`)
+- [x] Two-way banana `[(prop)]` on Leptos (Host `get` / `set`); GPUI: one-way `[value]` / `[checked]` / `[disabled]` mapped; banana writeback waits on `(input)` / `(change)` (see [`GPUI.md`](GPUI.md))
 - [x] Named `<rg-content select>` + `ng-template` / `[ngTemplateOutlet]`
 - [x] Host-side validation helpers (`required`, length, `pattern`, `first_error`; fixtures; not NgModel)
 - [x] Facade-only consumption: generated views need only `rangular` + `rangular-build`
@@ -605,15 +606,13 @@ Still future:
 
 - Full Angular forms / `NgModel` / reactive validators
 - Grow the subset only when fixtures land (habit stays)
-- **Other Rust UI targets?** Today AOT lowers only to Leptos. Separate
-  backends for [Dioxus](https://dioxuslabs.com/), [egui](https://www.egui.rs/),
-  and [iced](https://iced.rs/) are an open question: worth the maintenance cost
-  for a shared parser / host, or stay web-DOM / Leptos only? Not committed; v0.1
-  stays Leptos (CSR, SSR, hydration).
+- Other emitters ([Dioxus](https://dioxuslabs.com/), [egui](https://www.egui.rs/),
+  [iced](https://iced.rs/)) remain open; GPUI is the committed second backend.
 
 ## Docs
 
 - [`SPEC.md`](SPEC.md) - language contract (in / out of scope)
+- [`GPUI.md`](GPUI.md) - GPUI backend, SCSS bridge, projection, CI
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) - fixtures and PR habits
 - [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) - community standards
 - [`SECURITY.md`](SECURITY.md) - vulnerability reporting
@@ -630,11 +629,11 @@ those familiar marks to signal Angular-shaped templates on Rust.
 **[rangular](https://github.com/Interchouette-ITC/rangular)** stands on a few
 excellent crates:
 
-| Crate                                                                                                                               | Role here                                       |
-| ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| [Leptos](https://leptos.dev/)                                                                                                       | CSR, SSR, and hydration target for AOT output   |
-| [grass](https://crates.io/crates/grass)                                                                                             | In-process Sass / SCSS compile (no Node)        |
-| [syn](https://crates.io/crates/syn) / [quote](https://crates.io/crates/quote) / [proc-macro2](https://crates.io/crates/proc-macro2) | Proc-macro and AOT code generation              |
+| Crate                                                                                                                               | Role here                                     |
+| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| [Leptos](https://leptos.dev/)                                                                                                       | CSR, SSR, and hydration target for AOT output |
+| [grass](https://crates.io/crates/grass)                                                                                             | In-process Sass / SCSS compile (no Node)      |
+| [syn](https://crates.io/crates/syn) / [quote](https://crates.io/crates/quote) / [proc-macro2](https://crates.io/crates/proc-macro2) | Proc-macro and AOT code generation            |
 
 Thank you to their maintainers and communities.
 

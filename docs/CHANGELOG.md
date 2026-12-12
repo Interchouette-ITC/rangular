@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- GPUI AOT backend (`Backend::Gpui`, `GpuiHost`, SCSS → style-builder bridge)
+  alongside the default Leptos path; `demo-gpui` and CI `demo-gpui` job.
+  See [`GPUI.md`](GPUI.md).
+
 ### Fixed
 
 - Retry crates.io rate limits at the reported reset time during publication,

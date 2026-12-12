@@ -10,7 +10,7 @@ mod styles;
 
 pub use config::Config;
 
-use self::component::{Component, compile_template, discover, relative_label};
+use self::component::{Component, compile_template_with_backend, discover, relative_label};
 use self::document::{DocumentTemplate, resolve as resolve_documents};
 use self::styles::append as append_styles;
 
@@ -114,8 +114,19 @@ fn run_at(
         )?;
     }
 
+    if config.backend == rangular_aot::Backend::Gpui && !documents.is_empty() {
+        return Err(
+            "GPUI backend does not compile document/head/body templates; omit them or use Leptos"
+                .into(),
+        );
+    }
     let mut generated = compile_documents(config, &documents, manifest, &mut css)?;
-    generated.extend(compile_components(&components, manifest, &mut css)?);
+    generated.extend(compile_components(
+        &components,
+        manifest,
+        &mut css,
+        config.backend,
+    )?);
     for (view_name, code) in generated {
         let output = generated_dir.join(format!("{view_name}.rs"));
         fs::write(&output, code).map_err(|error| format!("write {}: {error}", output.display()))?;
@@ -183,12 +194,15 @@ fn compile_components(
     components: &[Component],
     manifest: &std::path::Path,
     css: &mut String,
+    backend: rangular_aot::Backend,
 ) -> Result<Vec<(String, String)>, String> {
     components
         .iter()
         .map(|component| {
-            let (view_name, code) = compile_template(component, manifest)?;
-            if let Some(scss_path) = component.scss_path() {
+            let (view_name, code) = compile_template_with_backend(component, manifest, backend)?;
+            if backend == rangular_aot::Backend::Leptos
+                && let Some(scss_path) = component.scss_path()
+            {
                 let label = relative_label(manifest, &scss_path);
                 let _ = writeln!(css, "\n/* {} */", component.name);
                 append_styles(&scss_path, &label, css)?;

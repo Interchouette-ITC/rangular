@@ -12,6 +12,7 @@ VERSION_APPLY = CARGO="$(CARGO)" CONSUMER_FIXTURE="$(CONSUMER_FIXTURE)" VERSIONE
 version-show:
 	@echo "Current version: $(APP_VERSION)"; \
 	echo "demo-leptos:     $$(awk '/^version = /{gsub(/"/,"",$$3); print $$3; exit}' demo-leptos/Cargo.toml)"; \
+	echo "demo-gpui:       $$(awk '/^version = /{gsub(/"/,"",$$3); print $$3; exit}' demo-gpui/Cargo.toml)"; \
 	echo "demo-tauri:      $$(awk '/^version = /{gsub(/"/,"",$$3); print $$3; exit}' demo-tauri/src/Cargo.toml)"; \
 	echo "tauri.conf.json: $$(python3 -c "import json; print(json.load(open('demo-tauri/src/tauri.conf.json'))['version'])")"; \
 	echo ""; \
