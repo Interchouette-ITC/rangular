@@ -556,9 +556,10 @@ fn lower_element_attrs(
             }
             Attr::Property { name, expr, .. } | Attr::Input { name, expr, .. } => {
                 if name == "disabled" {
-                    let ex = disabled_ex
-                        .clone()
-                        .unwrap_or_else(|| hoist.hoist_expr(expr));
+                    // Always pre-hoisted with the click guard above.
+                    let Some(ex) = disabled_ex.clone() else {
+                        continue;
+                    };
                     prop_tokens.extend(quote! {
                         .when(host.eval_bool_scoped(&#ex, #loop_scope), |el| el.opacity(0.5))
                     });
@@ -1002,7 +1003,10 @@ mod tests {
               <div><rg-content select="header"></rg-content></div>
             }
             @for (item of items; track item) {
-              <div><rg-content></rg-content></div>
+              <div>
+                <rg-content select="header"></rg-content>
+                <rg-content></rg-content>
+              </div>
             }
         "#;
         let parsed = parse(src, "proj.html");
@@ -1014,6 +1018,11 @@ mod tests {
         assert!(
             compact.contains("__rangular_projected=__rangular_projected.clone()"),
             "for-body must clone default projection factory:\n{}",
+            out.code
+        );
+        assert!(
+            compact.contains("__rangular_slot_header=__rangular_slot_header.clone()"),
+            "for-body must clone named projection factory:\n{}",
             out.code
         );
     }
@@ -1039,8 +1048,7 @@ mod tests {
         assert!(out.issues.iter().any(|i| i.code == "RANG411"));
         let compact = out.code.replace(' ', "");
         assert!(
-            compact.contains("rangular-{}-{}-{}")
-                || compact.contains("format!(\"rangular-{}-{}-{}\""),
+            compact.contains("format!(\"rangular-{}-{}-{}\""),
             "{}",
             out.code
         );

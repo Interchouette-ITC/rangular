@@ -107,11 +107,6 @@ impl<H: Host> GpuiHost<H> {
     /// same [`LoopScope`] for every nested identifier.
     #[must_use]
     pub fn eval_scoped(&self, expr: &Expr, loop_scope: LoopScope<'_>) -> Value {
-        if let Expr::Ident(name) = expr
-            && name == "$event"
-        {
-            return self.event.borrow().clone();
-        }
         let mut host = self.host.borrow_mut();
         let mut scoped = ScopedHost {
             host: &mut *host,
@@ -190,13 +185,27 @@ impl<H: Host> GpuiHost<H> {
                 "change" => Value::Bool(event_value == "true"),
                 _ => Value::from(EventPayload::from_dom(event_name, event_value)),
             };
-            let _ = self.host.borrow_mut().set(path, value);
+            let mut host = self.host.borrow_mut();
+            let mut scoped = ScopedHost {
+                host: &mut *host,
+                loop_scope,
+                event: &self.event,
+            };
+            let _ = scoped.set(path, value);
             return;
         }
         let payload = EventPayload::from_dom(event_name, event_value);
         let event = Value::from(payload);
         *self.event.borrow_mut() = event.clone();
-        let _ = self.host.borrow_mut().set("$event", event);
+        {
+            let mut host = self.host.borrow_mut();
+            let mut scoped = ScopedHost {
+                host: &mut *host,
+                loop_scope,
+                event: &self.event,
+            };
+            let _ = scoped.set("$event", event);
+        }
         self.emit_call_scoped(name, expr, loop_scope);
     }
 
