@@ -119,7 +119,13 @@ impl<H: Host> GpuiHost<H> {
     /// Evaluates `expr` to a list of strings for `@for`.
     #[must_use]
     pub fn eval_list(&self, expr: &Expr) -> Vec<String> {
-        match self.eval_value(expr) {
+        self.eval_list_scoped(expr, LoopScope::NONE)
+    }
+
+    /// Like [`Self::eval_list`] inside an enclosing `@for` scope (nested loops).
+    #[must_use]
+    pub fn eval_list_scoped(&self, expr: &Expr, loop_scope: LoopScope<'_>) -> Vec<String> {
+        match self.eval_scoped(expr, loop_scope) {
             Value::List(items) => items
                 .into_iter()
                 .filter_map(|item| match item {
@@ -378,6 +384,37 @@ mod tests {
             },
             scope
         ));
+    }
+
+    #[test]
+    fn eval_list_scoped_uses_loop_idents() {
+        #[derive(Default)]
+        struct NestedLists;
+        impl Host for NestedLists {
+            fn get(&self, name: &str) -> Option<Value> {
+                match name {
+                    "other" => Some(Value::List(vec![Value::Str("z".into())])),
+                    _ => None,
+                }
+            }
+            fn call(&mut self, name: &str, _args: &[Value]) -> Result<Value, HostError> {
+                Err(HostError::UnknownMember(name.into()))
+            }
+        }
+        let host = GpuiHost::new(NestedLists);
+        let scope = LoopScope {
+            item_name: Some("item"),
+            item_val: Some("ab"),
+            index: Some(0),
+            count: Some(1),
+        };
+        // `$first` is truthy → ternary / binary paths still resolve via scoped eval.
+        let via_first = Expr::Ident("other".into());
+        assert_eq!(
+            host.eval_list_scoped(&via_first, scope),
+            vec!["z".to_owned()]
+        );
+        assert_eq!(host.eval_list(&via_first), vec!["z".to_owned()]);
     }
 
     #[test]

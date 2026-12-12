@@ -287,6 +287,13 @@ fn has_projection(nodes: &[Node]) -> bool {
     })
 }
 
+const fn emits_gpui_part(node: &Node) -> bool {
+    !matches!(
+        node,
+        Node::Comment(_, _) | Node::Doctype(_) | Node::NgTemplate(_)
+    )
+}
+
 fn lower_nodes(
     nodes: &[Node],
     issues: &mut Vec<AotIssue>,
@@ -299,12 +306,15 @@ fn lower_nodes(
     if nodes.is_empty() {
         return Some(quote! { gpui::div() });
     }
+    // Multi-root templates wrap in a div that owns `:host` styles. In that case
+    // the first element must not also receive `as_host` (double padding/bg).
+    let part_count = nodes.iter().filter(|n| emits_gpui_part(n)).count();
     let host_index = nodes.iter().position(|n| matches!(n, Node::Element(_)));
     let parts: Vec<_> = nodes
         .iter()
         .enumerate()
         .filter_map(|(i, node)| {
-            let host_here = as_host && host_index == Some(i);
+            let host_here = as_host && part_count == 1 && host_index == Some(i);
             lower_node(node, issues, scope, templates, hoist, ctx, host_here)
         })
         .collect();
@@ -355,7 +365,7 @@ fn lower_node(
         }
         Node::Element(el) => lower_element(el, issues, scope, templates, hoist, ctx, as_host),
         Node::If(block) => lower_if(block, issues, scope, templates, hoist, ctx),
-        Node::For(block) => lower_for(block, issues, templates, hoist, ctx),
+        Node::For(block) => lower_for(block, issues, scope, templates, hoist, ctx),
         Node::Projection(Projection { select, .. }) => Some(select.as_ref().map_or_else(
             || quote! { __rangular_projected() },
             |sel| {
@@ -663,11 +673,13 @@ fn lower_if(
 fn lower_for(
     block: &ForBlock,
     issues: &mut Vec<AotIssue>,
+    enclosing: &Scope<'_>,
     templates: &HashMap<String, Vec<Node>>,
     hoist: &mut HoistState,
     ctx: &LowerCtx<'_>,
 ) -> Option<TokenStream> {
     let iter = hoist.hoist_expr(&block.iter);
+    let enclosing_loop = scope_loop(enclosing);
     let item_name = block.item.as_str();
     let item_ident = format_ident!("{}", item_name);
     let scope = Scope::with_loop_item(item_name);
@@ -696,10 +708,11 @@ fn lower_for(
         quote! {}
     };
     // Evaluate the iterator before the body prelude so body `__rangular_eN`
-    // bindings cannot shadow the list expression.
+    // bindings cannot shadow the list expression. Nested loops use the enclosing
+    // scope so `$first` / outer item idents resolve on the iterable expression.
     Some(quote! {
         {
-            let __rangular_list = host.eval_list(&#iter);
+            let __rangular_list = host.eval_list_scoped(&#iter, #enclosing_loop);
             let __rangular_count = __rangular_list.len();
             #body_prelude
             gpui::div()
@@ -1085,6 +1098,48 @@ mod tests {
         );
         assert!(
             !compact.contains("__rangular_projected=__rangular_projected.clone()"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn multi_root_host_styles_only_on_wrapper() {
+        let src = r"<div class='a'>A</div><div class='b'>B</div>";
+        let parsed = parse(src, "multi.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let sheet = compile_scss_to_gpui(":host { padding: 8px; } .a { color: #ffffff; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = emit_gpui_with_styles(&parsed.template, "multi_view", Some(&sheet));
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        // Wrapper carries :host padding once; first child keeps class styles only.
+        assert!(compact.contains(".p(gpui::px(8"), "{}", out.code);
+        let host_pads = compact.matches(".p(gpui::px(8").count();
+        assert_eq!(host_pads, 1, "host padding applied twice:\n{}", out.code);
+    }
+
+    #[test]
+    fn nested_for_uses_enclosing_scope_for_iter() {
+        let src = r"
+            @for (row of rows; track row) {
+              @for (item of items; track item) {
+                <span>{{ item }}</span>
+              }
+            }
+        ";
+        let parsed = parse(src, "nested.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "nested_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(compact.contains("eval_list_scoped"), "{}", out.code);
+        // Inner iterable is evaluated with the outer loop scope (not NONE-only).
+        assert!(
+            compact.contains("item_name:Some(\"row\")")
+                || compact.contains("item_name: Some(\"row\")")
+                || compact.contains("item_name:Some(\"row\".into())")
+                || out.code.contains("item_name: Some(\"row\")"),
             "{}",
             out.code
         );

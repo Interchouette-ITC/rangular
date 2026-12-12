@@ -142,11 +142,16 @@ fn border_width_tokens(value: &str) -> Option<TokenStream> {
 }
 
 fn border_shorthand_tokens(value: &str) -> Option<TokenStream> {
-    if value.trim() == "none" {
+    let value = value.trim();
+    if value == "none" {
         return Some(quote! { .border_0() });
     }
-    let first = value.split_whitespace().next()?;
-    border_width_tokens(first)
+    // Bare width only. Multi-token shorthands (`2px solid #f00`) drop style/color
+    // if mapped partially; return `None` so `RANG324` reports them.
+    if value.split_whitespace().nth(1).is_some() {
+        return None;
+    }
+    border_width_tokens(value)
 }
 
 fn length_method(method: &str, value: &str) -> Option<TokenStream> {
@@ -343,5 +348,28 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    #[test]
+    fn multi_token_border_shorthand_is_unsupported() {
+        assert!(
+            decl_tokens(&GpuiDecl {
+                property: "border".into(),
+                value: "2px solid #ff0000".into(),
+            })
+            .is_none()
+        );
+        assert!(
+            decl_tokens(&GpuiDecl {
+                property: "border".into(),
+                value: "1px".into(),
+            })
+            .is_some()
+        );
+        let sheet = compile_scss_to_gpui("div { border: 2px solid #ff0000; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let mut issues = Vec::new();
+        let _ = style_chain_for_reporting(Some(&sheet), "div", &[], false, &mut issues);
+        assert!(issues.iter().any(|i| i.code == "RANG324"), "{issues:?}");
     }
 }
