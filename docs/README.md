@@ -595,7 +595,7 @@ Shipped on `dev` (fixture-backed):
 - [x] Typed `$event` / `EventPayload` on the Host
 - [x] Component Input / Output on registered tags
 - [x] Pipes (`uppercase`, `lowercase`, `number`, `json` + custom registry)
-- [x] Two-way banana `[(prop)]` (Host `get` / `set`)
+- [x] Two-way banana `[(prop)]` on Leptos (Host `get` / `set`); GPUI: display get only, writeback `RANG411` (see [`GPUI.md`](GPUI.md))
 - [x] Named `<rg-content select>` + `ng-template` / `[ngTemplateOutlet]`
 - [x] Host-side validation helpers (`required`, length, `pattern`, `first_error`; fixtures; not NgModel)
 - [x] Facade-only consumption: generated views need only `rangular` + `rangular-build`

@@ -30,6 +30,8 @@ GPUI is a second AOT backend for native windows; see [`GPUI.md`](GPUI.md) and
 
 External references (not dependencies):
 
+- [Angust](https://github.com/TudorOrban/Angust) - proposed Angular-style Rust
+  GUI on native / desktop widgets (outside a webview)
 - [Angular Rust](https://github.com/angular-rust) - Angular-inspired Rust UX
   ecosystem
 

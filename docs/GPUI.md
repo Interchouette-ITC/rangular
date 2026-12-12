@@ -49,8 +49,9 @@ include!(concat!(env!("OUT_DIR"), "/rangular/panel_view.rs"));
 | `@if` / `@else` | `<Show>` | `FluentBuilder::when` |
 | `@for` | `<For>` | `.children` from `Host::eval_list` |
 | `(click)` / curated events | `on:` + `web_sys` | `.on_click` + `GpuiHost` |
+| `(input)` / `(change)` / `*Change` | DOM events | refused (`RANG411`) |
 | `[prop]` / `[disabled]` | DOM props | style / child bindings |
-| Banana `[(x)]` | Host get/set | Host get/set |
+| Banana `[(x)]` | Host get/set | get for display; writeback refused (`RANG411`) |
 | Pipes | yes | yes (same expr pipes) |
 | `rg-content` / named slots | `Children` params | `impl IntoElement` params + `.child` |
 | Component SCSS / `:host` | CSSOM stylesheet | SCSS → `StyleRefinement` fluent chain |
