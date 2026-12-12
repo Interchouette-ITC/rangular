@@ -50,8 +50,8 @@ include!(concat!(env!("OUT_DIR"), "/rangular/panel_view.rs"));
 | `@for` | `<For>` | `.children` from `Host::eval_list` |
 | `(click)` / curated events | `on:` + `web_sys` | `.on_click` + `GpuiHost` |
 | `(input)` / `(change)` / `*Change` | DOM events | refused (`RANG411`) |
-| `[prop]` / `[disabled]` | DOM props | style / child bindings |
-| Banana `[(x)]` | Host get/set | fails build (`RANG411` on writeback event); use one-way `[value]` / `[prop]` for display |
+| `[value]` / `[disabled]` | DOM props | mapped (`value` → child text; `disabled` → opacity); other `[prop]` ignored |
+| Banana `[(x)]` | Host get/set | fails build (`RANG411` on writeback event); for text display use one-way `[value]` only |
 | Pipes | yes | yes (same expr pipes) |
 | `rg-content` / named slots | `Children` params | `impl IntoElement` params + `.child` |
 | Component SCSS / `:host` | CSSOM stylesheet | SCSS → `StyleRefinement` fluent chain |
