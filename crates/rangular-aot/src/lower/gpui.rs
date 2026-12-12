@@ -798,7 +798,11 @@ mod tests {
         assert!(parsed.ok(), "{:?}", parsed.diagnostics);
         let out = emit_gpui(&parsed.template, "outlet_view");
         assert!(out.ok(), "{:?}", out.issues);
-        assert!(out.code.contains("\"x\"") || out.code.contains("gpui::div"), "{}", out.code);
+        assert!(
+            out.code.contains("\"x\"") || out.code.contains("gpui::div"),
+            "{}",
+            out.code
+        );
 
         let bad = parse(
             r#"<ng-container [ngTemplateOutlet]="missing"></ng-container>"#,

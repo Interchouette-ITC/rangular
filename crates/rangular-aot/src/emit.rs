@@ -322,7 +322,10 @@ mod tests {
             compile_tokens_named_with_backend("<span>x</span>", "t.html", "t_view", Backend::Gpui);
         assert!(tokens.ok(), "{:?}", tokens.issues);
         let src = crate::print::tokens_to_rust_source(&tokens.tokens);
-        assert!(src.contains("IntoElement") || src.contains("gpui::div"), "{src}");
+        assert!(
+            src.contains("IntoElement") || src.contains("gpui::div"),
+            "{src}"
+        );
     }
 }
 
