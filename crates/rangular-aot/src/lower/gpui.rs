@@ -1010,5 +1010,69 @@ mod tests {
         let out = emit_gpui(&parsed.template, "proj_view");
         assert!(out.ok(), "{:?}", out.issues);
         assert!(out.code.contains("slot_header") || out.code.contains("children"));
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("__rangular_projected=__rangular_projected.clone()"),
+            "for-body must clone default projection factory:\n{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn loop_click_disabled_and_class_styles() {
+        let src = r#"
+            @for (item of items; track item) {
+              <button type="button"
+                      [disabled]="locked"
+                      [class.primary]="on"
+                      (click)="onClick(item)"
+                      (input)="onInput($event)">
+                {{ item }}
+              </button>
+            }
+        "#;
+        let parsed = parse(src, "loop.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let sheet = compile_scss_to_gpui(".primary { color: #ffffff; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = emit_gpui_with_styles(&parsed.template, "loop_view", Some(&sheet));
+        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("rangular-{}-{}-{}")
+                || compact.contains("format!(\"rangular-{}-{}-{}\""),
+            "{}",
+            out.code
+        );
+        assert!(compact.contains("__rangular_item_owned"), "{}", out.code);
+        assert!(compact.contains("eval_bool_scoped"), "{}", out.code);
+        assert!(
+            compact.contains("text_color") || compact.contains("rgb"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains("emit_native_event_call_scoped"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn change_event_is_r411() {
+        let parsed = parse(
+            r#"<button type="button" (change)="onChange()">x</button>"#,
+            "change.html",
+        );
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "change_view");
+        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+        assert!(
+            out.issues
+                .iter()
+                .any(|i| i.message.contains("change") && i.message.contains("click")),
+            "{:?}",
+            out.issues
+        );
     }
 }

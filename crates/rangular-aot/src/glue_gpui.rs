@@ -372,6 +372,42 @@ mod tests {
     }
 
     #[test]
+    fn scoped_host_event_and_set() {
+        let host = GpuiHost::new(Probe::default());
+        host.emit_native_event_call(
+            "onClick",
+            &Expr::Call {
+                callee: Box::new(Expr::Ident("onClick".into())),
+                args: Vec::new(),
+            },
+            "click",
+            String::new(),
+        );
+        assert_eq!(
+            host.eval_scoped(&Expr::Ident("$event".into()), LoopScope::NONE),
+            host.eval_value(&Expr::Ident("$event".into()))
+        );
+        assert!(
+            host.prop_str(&Expr::Ident("$event".into()))
+                .starts_with("event:click:")
+        );
+        assert!(
+            host.with_host_mut(|h| h.set("seed", Value::Str("via-set".into())))
+                .is_ok()
+        );
+        // Drive ScopedHost::set through a banana write in scoped emit.
+        let write = banana_write_expr(&Expr::Ident("seed".into()));
+        host.emit_native_event_call_scoped(
+            "$bananaSet",
+            &write,
+            "input",
+            "scoped".into(),
+            LoopScope::NONE,
+        );
+        assert_eq!(host.prop_str(&Expr::Ident("seed".into())), "scoped");
+    }
+
+    #[test]
     fn banana_input_writes_seed() {
         let host = GpuiHost::new(Probe::default());
         let write = banana_write_expr(&Expr::Ident("seed".into()));

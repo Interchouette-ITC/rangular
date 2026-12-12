@@ -74,9 +74,10 @@ silent drops.
 
 ## Projection
 
-Default `<rg-content>` becomes a `children: impl gpui::IntoElement` parameter.
-Named `select="header"` becomes `slot_header: impl gpui::IntoElement`. The
-lowerer inserts each slot with `.child(…)` at the projection site.
+Default `<rg-content>` becomes a
+`children: impl Fn() -> gpui::AnyElement + Clone + 'static` factory.
+Named `select="header"` becomes the same shape as `slot_header`. Call sites
+pass closures so `@for` / `@if` can materialize a fresh element per use.
 
 ## Controllers
 
