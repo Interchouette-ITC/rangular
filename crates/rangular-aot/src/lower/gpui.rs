@@ -1135,14 +1135,7 @@ mod tests {
         let compact = out.code.replace(' ', "");
         assert!(compact.contains("eval_list_scoped"), "{}", out.code);
         // Inner iterable is evaluated with the outer loop scope (not NONE-only).
-        assert!(
-            compact.contains("item_name:Some(\"row\")")
-                || compact.contains("item_name: Some(\"row\")")
-                || compact.contains("item_name:Some(\"row\".into())")
-                || out.code.contains("item_name: Some(\"row\")"),
-            "{}",
-            out.code
-        );
+        assert!(compact.contains("item_name:Some(\"row\")"), "{}", out.code);
     }
 
     #[test]

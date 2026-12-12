@@ -415,6 +415,12 @@ mod tests {
             vec!["z".to_owned()]
         );
         assert_eq!(host.eval_list(&via_first), vec!["z".to_owned()]);
+        // Unknown host members: get → None, call → UnknownMember.
+        assert!(
+            host.eval_list_scoped(&Expr::Ident("missing".into()), scope)
+                .is_empty()
+        );
+        host.emit_call("nope", &[]);
     }
 
     #[test]
