@@ -1480,7 +1480,7 @@ fn collect_class_binding_exprs<'a>(nodes: &'a [Node], class_name: &str, out: &mu
             Node::For(block) => collect_class_binding_exprs(&block.body, class_name, out),
             Node::If(block) => {
                 collect_class_binding_exprs(&block.then_branch, class_name, out);
-                if let Some(else_branch) = &block.else_branch {
+                if let Some(else_branch) = block.else_branch.as_ref() {
                     collect_class_binding_exprs(else_branch, class_name, out);
                 }
             }
@@ -2350,6 +2350,11 @@ mod tests {
             find_class_binding_exprs(std::slice::from_ref(&wrapped), "mark").len(),
             1
         );
+        // Non-matching class name still walks the element (covers the false `&&` arm).
+        assert_eq!(
+            find_class_binding_exprs(std::slice::from_ref(&wrapped), "nope").len(),
+            0
+        );
         assert_eq!(
             find_class_binding_exprs(
                 &[
@@ -2391,6 +2396,19 @@ mod tests {
                     cond: Expr::Ident("on".into()),
                     then_branch: vec![Node::Text("x".into(), rangular_parser::Span::EMPTY)],
                     else_branch: Some(vec![class_leaf.clone()]),
+                    span: rangular_parser::Span::EMPTY,
+                })],
+                "mark"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            find_class_binding_exprs(
+                &[Node::If(IfBlock {
+                    cond: Expr::Ident("on".into()),
+                    then_branch: vec![class_leaf.clone()],
+                    else_branch: None,
                     span: rangular_parser::Span::EMPTY,
                 })],
                 "mark"
