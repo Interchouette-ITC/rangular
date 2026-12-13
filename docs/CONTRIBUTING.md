@@ -34,6 +34,16 @@ Product UI templates belong in the consuming application repository. The
 **[rangular](https://github.com/Interchouette-ITC/rangular)** corpus holds engine
 examples only.
 
+## GPUI backend
+
+- Lowering changes: `crates/rangular-aot/src/lower/gpui.rs` and tests in
+  `rangular-aot`; update [`GPUI.md`](GPUI.md) binding matrix when behavior
+  changes.
+- SCSS bridge: `crates/rangular-css/src/gpui_style.rs`,
+  `crates/rangular-aot/src/gpui_style_emit.rs`; update [`GPUI-SCSS.md`](GPUI-SCSS.md).
+- Before merging GPUI demo or emitter work: `make demo-gpui-check`, `make lint`,
+  `make test`.
+
 ## Depend from a local clone or pin a commit
 
 Applications depend on the `rangular` facade and the `rangular-build` build

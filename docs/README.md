@@ -66,6 +66,27 @@ flowchart LR
   leptos --> dom
 ```
 
+The same `.html` / `.scss` / Host files can be lowered to a **native GPUI**
+window instead of the DOM. See [GPUI quick start](#gpui-quick-start) and
+[`GPUI.md`](GPUI.md).
+
+```mermaid
+flowchart LR
+  subgraph author [Same files]
+    html2[".html"]
+    scss2[".scss"]
+    rust2["Host"]
+  end
+  subgraph native [Native]
+    gpui[AOT Backend::Gpui]
+    win[GPU window]
+  end
+  html2 --> gpui
+  scss2 --> gpui
+  rust2 --> gpui
+  gpui --> win
+```
+
 | Piece                | Role today                                                                       |
 | -------------------- | -------------------------------------------------------------------------------- |
 | Language             | v0.1 contract in [`SPEC.md`](SPEC.md)                                            |
@@ -124,6 +145,43 @@ Every `src/components/<name>/<name>.html` becomes
 Generated code refers to Rangular only through `rangular::...` paths, so the
 facade is all your crate needs at runtime. Import from the facade in your own
 code too:
+
+## GPUI quick start
+
+Same `.html` / `.scss` / `Host` files as the web; compile to a **native GPU**
+window instead of Leptos. Full guide: [`GPUI.md`](GPUI.md) and
+[`GPUI-SCSS.md`](GPUI-SCSS.md).
+
+```toml
+[dependencies]
+gpui = { package = "gpui-kit", version = "0.13" }
+rangular = "1.1.0"
+
+[build-dependencies]
+rangular-build = "1.1.0"
+```
+
+```rust
+// build.rs
+fn main() {
+    rangular_build::build(
+        rangular_build::Config::new("src/components", "style/unused.css")
+            .backend(rangular_build::Backend::Gpui),
+    );
+}
+```
+
+```rust
+// mod.rs (component)
+use gpui::prelude::*;
+use rangular::aot::GpuiHost;
+include!(concat!(env!("OUT_DIR"), "/rangular/item_list_view.rs"));
+```
+
+Run the reference app: `make demo-gpui` or `make demo-gpui-software` (see
+[`demo-gpui/README.md`](../demo-gpui/README.md)).
+
+Import from the facade in your own code too:
 
 | Facade module       | Typical use                                                       |
 | ------------------- | ----------------------------------------------------------------- |
@@ -595,7 +653,7 @@ Shipped on `dev` (fixture-backed):
 - [x] Typed `$event` / `EventPayload` on the Host
 - [x] Component Input / Output on registered tags
 - [x] Pipes (`uppercase`, `lowercase`, `number`, `json` + custom registry)
-- [x] Two-way banana `[(prop)]` on Leptos (Host `get` / `set`); GPUI: one-way `[value]` / `[checked]` / `[disabled]` mapped; banana writeback waits on `(input)` / `(change)` (see [`GPUI.md`](GPUI.md))
+- [x] Two-way banana `[(prop)]` on Leptos (Host `get` / `set`); GPUI: banana writeback via `(input)` / `(change)` lowering (see [`GPUI.md`](GPUI.md))
 - [x] Named `<rg-content select>` + `ng-template` / `[ngTemplateOutlet]`
 - [x] Host-side validation helpers (`required`, length, `pattern`, `first_error`; fixtures; not NgModel)
 - [x] Facade-only consumption: generated views need only `rangular` + `rangular-build`
@@ -612,7 +670,8 @@ Still future:
 ## Docs
 
 - [`SPEC.md`](SPEC.md) - language contract (in / out of scope)
-- [`GPUI.md`](GPUI.md) - GPUI backend, SCSS bridge, projection, CI
+- [`GPUI.md`](GPUI.md) - GPUI backend, app guide, bindings, diagnostics, CI
+- [`GPUI-SCSS.md`](GPUI-SCSS.md) - SCSS/CSS property and selector catalog for GPUI
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) - fixtures and PR habits
 - [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) - community standards
 - [`SECURITY.md`](SECURITY.md) - vulnerability reporting

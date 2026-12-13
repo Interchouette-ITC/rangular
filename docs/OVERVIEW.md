@@ -11,6 +11,8 @@ This folder holds the contract, release process, and contributor habits.
 | Doc | What it is |
 | --- | --- |
 | [`SPEC.md`](SPEC.md) | Language contract for **0.1.x** (what is in / out of scope) |
+| [`GPUI.md`](GPUI.md) | Native GPUI backend: app setup, `GpuiHost`, bindings, diagnostics |
+| [`GPUI-SCSS.md`](GPUI-SCSS.md) | SCSS/CSS → GPUI style IR and emitted properties |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Fixtures, diagnostics, PR habits |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release notes |
 | [`RELEASING.md`](RELEASING.md) | Versioning and crates.io publication order |
