@@ -433,6 +433,15 @@ fn bound_prop_expr<'a>(attrs: &'a [Attr], want: &str) -> Option<&'a Expr> {
     })
 }
 
+fn bound_type_attr(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|attr| match attr {
+        Attr::Property { name, .. } | Attr::Input { name, .. } | Attr::Attribute { name, .. } => {
+            name == "type"
+        }
+        _ => false,
+    })
+}
+
 fn event_attr<'a>(attrs: &'a [Attr], want: &str) -> Option<&'a Expr> {
     attrs.iter().find_map(|attr| match attr {
         Attr::Event { name, expr, .. } | Attr::Output { name, expr, .. } if name == want => {
@@ -466,12 +475,21 @@ fn lower_element(
     let classes = static_classes(&el.attrs);
     let class_refs: Vec<&str> = classes.iter().map(String::as_str).collect();
     let input_type = static_attr_value(&el.attrs, "type").unwrap_or("text");
-    if tag.eq_ignore_ascii_case("input") && input_type.eq_ignore_ascii_case("password") {
-        issues.push(AotIssue::error(
-            "RANG411",
-            "GPUI backend does not map input type=password (unmasked) yet",
-        ));
-        return None;
+    if tag.eq_ignore_ascii_case("input") {
+        if bound_type_attr(&el.attrs) {
+            issues.push(AotIssue::error(
+                "RANG411",
+                "GPUI backend does not support bound input type (static type= only)",
+            ));
+            return None;
+        }
+        if input_type.eq_ignore_ascii_case("password") {
+            issues.push(AotIssue::error(
+                "RANG411",
+                "GPUI backend does not map input type=password (unmasked) yet",
+            ));
+            return None;
+        }
     }
     let kind = element_kind(tag, input_type);
     let is_text_input = matches!(kind, ElementKind::TextInput);
@@ -710,14 +728,24 @@ fn apply_has_class_styles(
     let loop_scope_styles = scope_loop(scope);
     for (child_class, decls) in sheet.has_class_rules_for(class_refs) {
         let has_style = style_chain_from_decls(&decls);
-        let Some(has_expr) =
-            find_class_binding_expr(&el.children, child_class).filter(|_| !has_style.is_empty())
-        else {
+        if has_style.is_empty() {
             continue;
-        };
-        let ex = hoist.hoist_expr(has_expr);
+        }
+        let has_exprs = find_class_binding_exprs(&el.children, child_class);
+        if has_exprs.is_empty() {
+            continue;
+        }
+        let mut cond = TokenStream::new();
+        for (i, has_expr) in has_exprs.into_iter().enumerate() {
+            let ex = hoist.hoist_expr(has_expr);
+            if i == 0 {
+                cond = quote! { host.eval_truthy_scoped(&#ex, #loop_scope_styles) };
+            } else {
+                cond = quote! { #cond || host.eval_truthy_scoped(&#ex, #loop_scope_styles) };
+            }
+        }
         chain = quote! {
-            #chain.when(host.eval_truthy_scoped(&#ex, #loop_scope_styles), |el| {
+            #chain.when(#cond, |el| {
                 el #has_style
             })
         };
@@ -1206,6 +1234,29 @@ fn wire_kind_controls(
     needs_id
 }
 
+fn diagnose_unwired_control_event(
+    kind: ElementKind,
+    attrs: &[Attr],
+    name: &str,
+    issues: &mut Vec<AotIssue>,
+) {
+    match kind {
+        ElementKind::TextInput if bound_prop_expr(attrs, "value").is_none() => {
+            issues.push(AotIssue::error(
+                "RANG411",
+                format!("GPUI text input ({name}) requires [value] or [(value)]"),
+            ));
+        }
+        ElementKind::Checkbox if bound_prop_expr(attrs, "checked").is_none() => {
+            issues.push(AotIssue::error(
+                "RANG411",
+                format!("GPUI checkbox ({name}) requires [checked] or [(checked)]"),
+            ));
+        }
+        _ => {}
+    }
+}
+
 fn collect_attr_bindings(
     input: &AttrBindIn<'_>,
     issues: &mut Vec<AotIssue>,
@@ -1239,22 +1290,17 @@ fn collect_attr_bindings(
                         ));
                     }
                     "input" | "change" => {
-                        if matches!(
-                            kind,
-                            ElementKind::TextInput
-                                | ElementKind::Checkbox
-                                | ElementKind::ColorInput
-                        ) {
-                            continue;
+                        diagnose_unwired_control_event(kind, attrs, name, issues);
+                        if matches!(kind, ElementKind::Img | ElementKind::Other) {
+                            out.event_tokens.extend(click_handler_tokens(
+                                &handler,
+                                &ex,
+                                scope,
+                                disabled_ex,
+                                name,
+                                &empty_value,
+                            ));
                         }
-                        out.event_tokens.extend(click_handler_tokens(
-                            &handler,
-                            &ex,
-                            scope,
-                            disabled_ex,
-                            name,
-                            &empty_value,
-                        ));
                     }
                     "load" | "error" | "focus" => {}
                     other => {
@@ -1411,31 +1457,41 @@ fn event_handler_name(expr: &Expr) -> String {
     }
 }
 
-/// Find `[class.name]="expr"` in a subtree (for `:has(.name)` subject wiring).
-fn find_class_binding_expr<'a>(nodes: &'a [Node], class_name: &str) -> Option<&'a Expr> {
-    nodes.iter().find_map(|node| match node {
-        Node::Element(el) => el
-            .attrs
-            .iter()
-            .find_map(|attr| match attr {
-                Attr::Class { name, expr, .. } if name == class_name => Some(expr),
-                _ => None,
-            })
-            .or_else(|| find_class_binding_expr(&el.children, class_name)),
-        Node::For(block) => find_class_binding_expr(&block.body, class_name),
-        Node::If(block) => find_class_binding_expr(&block.then_branch, class_name).or_else(|| {
-            block
-                .else_branch
-                .as_ref()
-                .and_then(|else_branch| find_class_binding_expr(else_branch, class_name))
-        }),
-        Node::NgTemplate(t) => find_class_binding_expr(&t.body, class_name),
-        Node::Comment(_, _)
-        | Node::Doctype(_)
-        | Node::Text(_, _)
-        | Node::Interpolation(_, _)
-        | Node::Projection(_) => None,
-    })
+/// All `[class.name]="expr"` bindings in a subtree (`:has` ORs matching descendants).
+fn find_class_binding_exprs<'a>(nodes: &'a [Node], class_name: &str) -> Vec<&'a Expr> {
+    let mut out = Vec::new();
+    collect_class_binding_exprs(nodes, class_name, &mut out);
+    out
+}
+
+fn collect_class_binding_exprs<'a>(nodes: &'a [Node], class_name: &str, out: &mut Vec<&'a Expr>) {
+    for node in nodes {
+        match node {
+            Node::Element(el) => {
+                for attr in &el.attrs {
+                    if let Attr::Class { name, expr, .. } = attr
+                        && name == class_name
+                    {
+                        out.push(expr);
+                    }
+                }
+                collect_class_binding_exprs(&el.children, class_name, out);
+            }
+            Node::For(block) => collect_class_binding_exprs(&block.body, class_name, out),
+            Node::If(block) => {
+                collect_class_binding_exprs(&block.then_branch, class_name, out);
+                if let Some(else_branch) = &block.else_branch {
+                    collect_class_binding_exprs(else_branch, class_name, out);
+                }
+            }
+            Node::NgTemplate(t) => collect_class_binding_exprs(&t.body, class_name, out),
+            Node::Comment(_, _)
+            | Node::Doctype(_)
+            | Node::Text(_, _)
+            | Node::Interpolation(_, _)
+            | Node::Projection(_) => {}
+        }
+    }
 }
 
 /// Attach element children. `@for` is flattened with `.children(...)` so items
@@ -2136,6 +2192,7 @@ mod tests {
         let src = r#"
             <div class="color-field">
               <div [class.color-field__palette--open]="paletteOpen">swatches</div>
+              <div [class.color-field__palette--open]="otherOpen">more</div>
             </div>
         "#;
         let parsed = parse(src, "has.html");
@@ -2158,8 +2215,8 @@ mod tests {
             out.code
         );
         assert!(
-            compact.contains("eval_truthy_scoped"),
-            "expected when(paletteOpen): {}",
+            compact.contains("eval_truthy_scoped") && compact.contains("||"),
+            "expected when(any matching descendant): {}",
             out.code
         );
     }
@@ -2289,9 +2346,33 @@ mod tests {
             span: rangular_parser::Span::EMPTY,
             self_closing: false,
         });
-        assert!(find_class_binding_expr(std::slice::from_ref(&wrapped), "mark").is_some());
-        assert!(
-            find_class_binding_expr(
+        assert_eq!(
+            find_class_binding_exprs(std::slice::from_ref(&wrapped), "mark").len(),
+            1
+        );
+        assert_eq!(
+            find_class_binding_exprs(
+                &[
+                    class_leaf.clone(),
+                    Node::Element(Element {
+                        tag: "span".into(),
+                        attrs: vec![Attr::Class {
+                            name: "mark".into(),
+                            expr: Expr::Ident("other".into()),
+                            span: rangular_parser::Span::EMPTY,
+                        }],
+                        children: vec![],
+                        span: rangular_parser::Span::EMPTY,
+                        self_closing: false,
+                    }),
+                ],
+                "mark"
+            )
+            .len(),
+            2
+        );
+        assert_eq!(
+            find_class_binding_exprs(
                 &[Node::For(ForBlock {
                     item: "item".into(),
                     iter: Expr::Ident("items".into()),
@@ -2301,10 +2382,11 @@ mod tests {
                 })],
                 "mark"
             )
-            .is_some()
+            .len(),
+            1
         );
-        assert!(
-            find_class_binding_expr(
+        assert_eq!(
+            find_class_binding_exprs(
                 &[Node::If(IfBlock {
                     cond: Expr::Ident("on".into()),
                     then_branch: vec![Node::Text("x".into(), rangular_parser::Span::EMPTY)],
@@ -2313,10 +2395,11 @@ mod tests {
                 })],
                 "mark"
             )
-            .is_some()
+            .len(),
+            1
         );
-        assert!(
-            find_class_binding_expr(
+        assert_eq!(
+            find_class_binding_exprs(
                 &[Node::NgTemplate(rangular_parser::NgTemplate {
                     name: "tpl".into(),
                     body: vec![class_leaf.clone()],
@@ -2324,10 +2407,11 @@ mod tests {
                 })],
                 "mark"
             )
-            .is_some()
+            .len(),
+            1
         );
-        assert!(
-            find_class_binding_expr(
+        assert_eq!(
+            find_class_binding_exprs(
                 &[
                     Node::Comment("c".into(), rangular_parser::Span::EMPTY),
                     Node::Doctype(rangular_parser::Span::EMPTY),
@@ -2340,7 +2424,8 @@ mod tests {
                 ],
                 "mark"
             )
-            .is_none()
+            .len(),
+            0
         );
 
         let mut sheet = GpuiStyleSheet::default();
@@ -2499,6 +2584,27 @@ mod tests {
             "pwd-upper.html",
         );
         let out = emit_gpui(&pwd_upper.template, "pwd_upper_view");
+        assert!(!out.ok());
+        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+
+        let pwd_bound = parse(
+            r#"<input [type]="kind" [(value)]="secret" />"#,
+            "pwd-bound.html",
+        );
+        let out = emit_gpui(&pwd_bound.template, "pwd_bound_view");
+        assert!(!out.ok());
+        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+
+        let input_no_value = parse(r#"<input (input)="onInput($event)" />"#, "noval.html");
+        let out = emit_gpui(&input_no_value.template, "noval_view");
+        assert!(!out.ok());
+        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+
+        let check_no_checked = parse(
+            r#"<input type="checkbox" (change)="toggle()" />"#,
+            "nocheck.html",
+        );
+        let out = emit_gpui(&check_no_checked.template, "nocheck_view");
         assert!(!out.ok());
         assert!(out.issues.iter().any(|i| i.code == "RANG411"));
 
