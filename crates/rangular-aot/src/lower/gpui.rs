@@ -466,7 +466,7 @@ fn lower_element(
     let classes = static_classes(&el.attrs);
     let class_refs: Vec<&str> = classes.iter().map(String::as_str).collect();
     let input_type = static_attr_value(&el.attrs, "type").unwrap_or("text");
-    if tag.eq_ignore_ascii_case("input") && input_type == "password" {
+    if tag.eq_ignore_ascii_case("input") && input_type.eq_ignore_ascii_case("password") {
         issues.push(AotIssue::error(
             "RANG411",
             "GPUI backend does not map input type=password (unmasked) yet",
@@ -829,12 +829,9 @@ fn capture_hoisted_expr(ident: &TokenStream, scope: &Scope<'_>) -> TokenStream {
     }
 }
 
-fn capture_host_for_handler(scope: &Scope<'_>) -> TokenStream {
-    if scope.loop_item.is_some() {
-        quote! { host }
-    } else {
-        quote! { host.clone() }
-    }
+fn capture_host_for_handler(_scope: &Scope<'_>) -> TokenStream {
+    // Always clone: loop bodies share one owned `host` across several FnMut handlers.
+    quote! { host.clone() }
 }
 
 fn click_handler_tokens(
@@ -905,7 +902,7 @@ fn text_input_key_handler(
     handler: &str,
     handler_ex: &TokenStream,
     value_ex: &TokenStream,
-    binding: &str,
+    control_id: &TokenStream,
     scope: &Scope<'_>,
     disabled_ex: Option<&TokenStream>,
 ) -> TokenStream {
@@ -927,13 +924,13 @@ fn text_input_key_handler(
     let value_capture = capture_hoisted_expr(value_ex, scope);
     let host_capture = capture_host_for_handler(scope);
     let notify = notify_bound(&quote! { __rangular_host_ev });
-    let binding_lit = Literal::string(binding);
     quote! {
         .on_mouse_down(gpui::MouseButton::Left, {
             let __rangular_host_ev = #host_capture;
+            let __rangular_control_id = #control_id;
             move |_ev, window, _cx| {
                 // Click = select-all: next edit replaces the field (DOM-like).
-                __rangular_host_ev.mark_text_replace(#binding_lit);
+                __rangular_host_ev.mark_text_replace(__rangular_control_id.as_str());
                 window.request_virtual_keyboard();
             }
         })
@@ -941,6 +938,7 @@ fn text_input_key_handler(
             let __rangular_host_ev = #host_capture;
             let __rangular_ex = #handler_capture;
             let __rangular_value_ex = #value_capture;
+            let __rangular_control_id = #control_id;
             #owned_captures
             #disabled_clone
             move |ev: &gpui::KeyDownEvent, _window, cx| {
@@ -950,14 +948,14 @@ fn text_input_key_handler(
                     || (ks.modifiers.control && !ks.modifiers.alt)
                 {
                     if ks.modifiers.control && !ks.modifiers.alt && ks.key == "a" {
-                        __rangular_host_ev.mark_text_replace(#binding_lit);
+                        __rangular_host_ev.mark_text_replace(__rangular_control_id.as_str());
                         cx.stop_propagation();
                     }
                     return;
                 }
                 let mut __rangular_value =
                     __rangular_host_ev.prop_str_scoped(&__rangular_value_ex, #event_scope);
-                let replace = __rangular_host_ev.take_text_replace(#binding_lit);
+                let replace = __rangular_host_ev.take_text_replace(__rangular_control_id.as_str());
                 if replace {
                     if ks.key == "backspace" || ks.key == "delete" {
                         __rangular_value.clear();
@@ -1139,15 +1137,18 @@ fn wire_kind_controls(
         let handler = event_handler_name(handler_expr);
         let handler_ex = hoist.hoist_expr(handler_expr);
         let value_ex = hoist.hoist_expr(value_expr);
-        let binding = match value_expr {
-            Expr::Ident(name) => name.as_str(),
-            _ => "value",
+        let n = hoist.next_element_id_index();
+        let control_id = if scope.loop_item.is_some() {
+            quote! { format!("text-replace-{}-{}", #n, __rangular_index) }
+        } else {
+            let id_lit = Literal::string(&format!("text-replace-{n}"));
+            quote! { String::from(#id_lit) }
         };
         event_tokens.extend(text_input_key_handler(
             &handler,
             &handler_ex,
             &value_ex,
-            binding,
+            &control_id,
             scope,
             disabled_ex,
         ));
@@ -2415,7 +2416,11 @@ mod tests {
         );
         let out = emit_gpui(&computed.template, "comp_view");
         assert!(out.ok(), "{:?}", out.issues);
-        assert!(out.code.contains("\"value\""), "{}", out.code);
+        assert!(
+            out.code.contains("text-replace-") && out.code.contains("mark_text_replace"),
+            "{}",
+            out.code
+        );
 
         let disabled_check = parse(
             r#"<input type="checkbox" [checked]="on" (change)="toggle()" [disabled]="busy" />"#,
@@ -2455,6 +2460,14 @@ mod tests {
             "pwd.html",
         );
         let out = emit_gpui(&pwd.template, "pwd_view");
+        assert!(!out.ok());
+        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+
+        let pwd_upper = parse(
+            r#"<input type="PASSWORD" [(value)]="secret" />"#,
+            "pwd-upper.html",
+        );
+        let out = emit_gpui(&pwd_upper.template, "pwd_upper_view");
         assert!(!out.ok());
         assert!(out.issues.iter().any(|i| i.code == "RANG411"));
 

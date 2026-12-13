@@ -61,24 +61,39 @@ impl DemoRoot {
         } else {
             RAIL_STRIP_W + 32.
         };
-        // Hero + panels are direct scroll children so `bounds_for_item(ix + 1)`
-        // matches panel indices (child 0 = hero).
+        // Rail reserve stays on the uncapped scroller. Each content child gets
+        // `demo_main`'s max-width so open-rail padding cannot squeeze the 672px box.
+        // Hero + panels remain direct scroll children for `bounds_for_item(ix + 1)`.
         div().flex().flex_col().flex_1().min_h_0().w_full().child(
-            shell_styles::demo_main()
+            div()
                 .id("demo-panels-scroll")
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
                 .track_scroll(&self.panels_scroll)
+                .flex()
+                .flex_col()
                 .items_center()
                 .pr(px(pad_right))
                 .pb_10()
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, _cx| {
                     this.sync_hover_at(event.position);
                 }))
-                .child(self.hero(window, cx))
-                .children(self.panel_cards(cx)),
+                .child(
+                    shell_styles::demo_main()
+                        .w_full()
+                        .pb(px(0.))
+                        .child(self.hero(window, cx)),
+                )
+                .children(self.panel_cards(cx).into_iter().map(|card| {
+                    shell_styles::demo_main()
+                        .w_full()
+                        .pt(px(0.))
+                        .pb(px(0.))
+                        .child(card)
+                        .into_any_element()
+                })),
         )
     }
 }

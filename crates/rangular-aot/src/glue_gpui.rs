@@ -1,7 +1,7 @@
 //! GPUI host handle for AOT-generated native views.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,8 +41,8 @@ pub struct GpuiHost<H: Host> {
     event: Rc<RefCell<Value>>,
     /// GPUI entity to `cx.notify` after mutations (set from the view constructor).
     entity_id: Rc<Cell<Option<u64>>>,
-    /// Text fields marked for replace-all on the next edit (click / Ctrl+A).
-    text_replace: Rc<RefCell<HashSet<String>>>,
+    /// Control id that owns a pending replace-all (click / Ctrl+A).
+    text_replace_owner: Rc<RefCell<Option<String>>>,
     /// Last `src` seen per img key for simulated `(load)` / `(error)`.
     img_lifecycle_src: Rc<RefCell<HashMap<String, String>>>,
 }
@@ -54,7 +54,7 @@ impl<H: Host> Clone for GpuiHost<H> {
             pipes: Arc::clone(&self.pipes),
             event: Rc::clone(&self.event),
             entity_id: Rc::clone(&self.entity_id),
-            text_replace: Rc::clone(&self.text_replace),
+            text_replace_owner: Rc::clone(&self.text_replace_owner),
             img_lifecycle_src: Rc::clone(&self.img_lifecycle_src),
         }
     }
@@ -75,7 +75,7 @@ impl<H: Host> GpuiHost<H> {
             pipes,
             event: Rc::new(RefCell::new(Value::Unit)),
             entity_id: Rc::new(Cell::new(None)),
-            text_replace: Rc::new(RefCell::new(HashSet::new())),
+            text_replace_owner: Rc::new(RefCell::new(None)),
             img_lifecycle_src: Rc::new(RefCell::new(HashMap::new())),
         }
     }
@@ -91,15 +91,22 @@ impl<H: Host> GpuiHost<H> {
         self.entity_id.get()
     }
 
-    /// Mark a text binding so the next key edit replaces the whole value.
-    pub fn mark_text_replace(&self, binding: &str) {
-        self.text_replace.borrow_mut().insert(binding.to_owned());
+    /// Mark one live control so its next key edit replaces the whole value.
+    pub fn mark_text_replace(&self, control_id: &str) {
+        *self.text_replace_owner.borrow_mut() = Some(control_id.to_owned());
     }
 
-    /// Consume replace-all for `binding` (true once after click / Ctrl+A).
+    /// Consume replace-all when `control_id` still owns the pending mark.
     #[must_use]
-    pub fn take_text_replace(&self, binding: &str) -> bool {
-        self.text_replace.borrow_mut().remove(binding)
+    pub fn take_text_replace(&self, control_id: &str) -> bool {
+        let mut owner = self.text_replace_owner.borrow_mut();
+        match owner.as_deref() {
+            Some(id) if id == control_id => {
+                *owner = None;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Simulate DOM `(load)` / `(error)` when an `<img [src]>` changes.
@@ -441,9 +448,14 @@ mod tests {
         assert!(!img_src_resolves("/no/such/file.png"));
 
         let host = GpuiHost::new(Probe::default());
-        host.mark_text_replace("seed");
-        assert!(host.take_text_replace("seed"));
-        assert!(!host.take_text_replace("seed"));
+        host.mark_text_replace("field-a");
+        assert!(!host.take_text_replace("field-b"));
+        assert!(host.take_text_replace("field-a"));
+        assert!(!host.take_text_replace("field-a"));
+        host.mark_text_replace("field-a");
+        host.mark_text_replace("field-b");
+        assert!(!host.take_text_replace("field-a"));
+        assert!(host.take_text_replace("field-b"));
 
         let load = Expr::Call {
             callee: Box::new(Expr::Ident("onLoad".into())),

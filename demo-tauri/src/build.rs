@@ -1,25 +1,16 @@
-//! Write capabilities matching the active Cargo features, then run tauri-build.
-
-use std::path::PathBuf;
+//! Select the capability file that matches active Cargo features, then run tauri-build.
 
 fn main() {
-    write_capabilities();
-    tauri_build::build();
-}
+    #[cfg(feature = "pilot")]
+    let capabilities = "capabilities/pilot.json";
+    #[cfg(not(feature = "pilot"))]
+    let capabilities = "capabilities/default.json";
 
-fn write_capabilities() {
-    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let path = manifest.join("capabilities/default.json");
-    let permissions = if std::env::var_os("CARGO_FEATURE_PILOT").is_some() {
-        r#"["core:default", "pilot:default"]"#
-    } else {
-        r#"["core:default"]"#
-    };
-    let body = format!(
-        "{{\n  \"$schema\": \"../gen/schemas/desktop-schema.json\",\n  \"identifier\": \"default\",\n  \"description\": \"Capability for the main window\",\n  \"windows\": [\"main\"],\n  \"permissions\": {permissions}\n}}\n"
-    );
-    std::fs::write(&path, body).unwrap_or_else(|err| {
-        panic!("write {}: {err}", path.display());
-    });
+    println!("cargo:rerun-if-changed={capabilities}");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_PILOT");
+
+    tauri_build::try_build(
+        tauri_build::Attributes::new().capabilities_path_pattern(capabilities),
+    )
+    .unwrap_or_else(|err| panic!("tauri-build failed: {err:#}"));
 }
