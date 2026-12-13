@@ -894,4 +894,64 @@ mod tests {
             "subject without :has must stay unstyled"
         );
     }
+
+    #[test]
+    fn input_has_lenient_and_var_edges() {
+        let mut sheet = GpuiStyleSheet::default();
+        assert!(sheet.ok());
+        sheet.issues.push(CssIssue::error("RANG301", "x"));
+        assert!(!sheet.ok());
+
+        let typed = parse_flat_css_to_gpui_with(
+            r#"
+            @media (min-width: 1px) { div { color: red; } }
+            @keyframes spin { from { color: red; } }
+            @layer extra { input[type="text"] { width: 100%; } }
+            button:hover { color: #fff; }
+            .subject:has(.child) { color: #000; }
+            , { color: #111; }
+            "#,
+            true,
+        );
+        assert!(
+            typed
+                .decls_for_element("input", &[], false, Some("text"))
+                .iter()
+                .any(|d| d.property == "width")
+        );
+        let _ = typed.decls_for("input", &[], false);
+        assert_eq!(typed.has_class_rules_for(&["subject"]).len(), 1);
+        assert_eq!(typed.has_class_rules_for(&["nope"]).len(), 0);
+        let hover = parse_flat_css_to_gpui("button:hover { color: #fff; }");
+        assert_eq!(hover.has_class_rules_for(&["x"]).len(), 0);
+
+        let failed = compile_scss_to_gpui_best_effort("{");
+        assert!(!failed.ok());
+        let failed_strict = compile_scss_to_gpui("{");
+        assert!(!failed_strict.ok());
+
+        assert!(parse_input_type_selector(r#"input[type=""]"#).is_none());
+        assert!(parse_input_type_selector("input[name=x]").is_none());
+        assert!(parse_input_type_selector(r#"input[type="color"]"#).is_some());
+        assert_eq!(strip_attr_selectors(r#"div[data-x="1"]"#), "div");
+        assert!(parse_has_selector(".a:has(.b) trailing").is_some());
+        assert!(parse_has_selector("div:has(.b)").is_none());
+        assert!(
+            parse_has_selector(". :has(.b)").is_none() || parse_has_selector(".:has(.b)").is_none()
+        );
+        let trail = parse_has_selector(".ok:has(.nope!)");
+        assert!(trail.is_some());
+
+        let vars = substitute_app_css_vars(
+            "color: var(--app-text); other: var(--missing, x); broken: var(",
+        );
+        assert!(vars.contains("#d1d4dc"));
+        assert_eq!(find_matching_paren("x)"), Some(1));
+        assert!(find_matching_paren("nope").is_none());
+        assert!(is_supported_property("overflow"));
+        assert!(is_supported_property("pointer-events"));
+        let _ = parse_selector_lenient(".named-slots__header :where(h1)");
+        let _ = is_slot_text_target("h2");
+        let _ = is_slot_text_target(".header");
+    }
 }

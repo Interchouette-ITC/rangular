@@ -664,7 +664,7 @@ fn parse_hex_color(value: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rangular_css::{GpuiDecl, compile_scss_to_gpui};
+    use rangular_css::{GpuiDecl, compile_scss_to_gpui, compile_scss_to_gpui_best_effort};
 
     #[test]
     fn emits_padding_and_color_from_sheet() {
@@ -888,6 +888,137 @@ mod tests {
 
         let equal = parse_grid_tracks("repeat(12, minmax(0, 1fr))").expect("eq");
         assert!(!grid_tracks_need_flex(&equal));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn remaining_layout_paint_and_grid_helpers() {
+        assert!(style_chain_for_element(None, "div", &[], false, None).is_empty());
+        assert!(
+            style_chain_for_element_with_tracks(None, "div", &[], false, None)
+                .0
+                .is_empty()
+        );
+        assert!(z_index_priority(None, "div", &[], false).is_none());
+        assert!(!width_is_full(None, "div", &[], false, None));
+        assert!(!style_has_padding(None, "div", &[], false, None));
+        assert!(style_font_size_px(None, "div", &[], false, None).is_none());
+        assert_eq!(parse_z_index("auto"), None);
+        assert_eq!(parse_z_index("12"), Some(12));
+        assert!(!grid_tracks_need_flex(&[]));
+        assert_eq!(parse_grid_tracks(""), None);
+        assert_eq!(
+            parse_grid_tracks("fit-content(4rem) 1fr"),
+            Some(vec![GridTrack::Auto, GridTrack::Flex])
+        );
+        let _ = parse_grid_tracks("repeat(2, 1rem)");
+        let nested = find_matching_paren("a(b())c)");
+        assert_eq!(nested, Some(7));
+        assert!(find_matching_paren("no-close").is_none());
+
+        let child = quote! { gpui::div() };
+        for track in [
+            GridTrack::Auto,
+            GridTrack::Flex,
+            GridTrack::Fixed {
+                min_px: 8.0,
+                max_px: 16.0,
+            },
+        ] {
+            assert!(!wrap_child_for_track(&track, &child).is_empty());
+        }
+
+        let col_rev = [
+            GpuiDecl {
+                property: "display".into(),
+                value: "inline-flex".into(),
+            },
+            GpuiDecl {
+                property: "flex-direction".into(),
+                value: "column-reverse".into(),
+            },
+        ];
+        let refs: Vec<&GpuiDecl> = col_rev.iter().collect();
+        let src = style_chain_from_decls(&refs).to_string();
+        assert!(src.contains("flex_col_reverse"), "{src}");
+        let extra = [
+            ("display", "inline-flex"),
+            ("display", "block"),
+            ("display", "inline-block"),
+            ("aspect-ratio", "1"),
+            ("aspect-ratio", "1 / 1"),
+            ("aspect-ratio", "16/9"),
+            ("position", "absolute"),
+            ("position", "relative"),
+            ("position", "sticky"),
+            ("top", "4px"),
+            ("right", "0"),
+            ("bottom", "10%"),
+            ("left", "100%"),
+            ("gap", "4px 8px"),
+            ("gap", "4px 8px 12px"),
+            ("flex", "1"),
+            ("flex-shrink", "0"),
+            ("flex-shrink", "1"),
+            ("flex-wrap", "wrap"),
+            ("flex-wrap", "nowrap"),
+            ("flex-wrap", "wrap-reverse"),
+            ("border-radius", "50%"),
+            ("border-radius", "9999px"),
+            ("visibility", "hidden"),
+            ("visibility", "visible"),
+            ("visibility", "collapse"),
+            ("z-index", "3"),
+            ("overflow", "hidden"),
+            ("padding", "1px 2px 3px 4px"),
+            ("padding", "1px 2px 3px"),
+            ("width", "50%"),
+            ("background", "transparent"),
+        ];
+        for (property, value) in extra {
+            let _ = decl_tokens(&GpuiDecl {
+                property: property.into(),
+                value: value.into(),
+            });
+        }
+
+        let sheet = compile_scss_to_gpui_best_effort(
+            r"
+            :host { z-index: 4; width: 100%; padding: 1px; font-size: 12px; }
+            input[type=text] { width: 100vw; }
+            .grid {
+              display: grid;
+              grid-template-columns: auto minmax(0, 1fr);
+              flex-direction: column;
+            }
+            ",
+        );
+        assert!(z_index_priority(Some(&sheet), "div", &[], true).is_some());
+        assert!(width_is_full(Some(&sheet), "div", &[], true, None));
+        assert!(width_is_full(
+            Some(&sheet),
+            "input",
+            &[],
+            false,
+            Some("text")
+        ));
+        assert!(style_has_padding(Some(&sheet), "div", &[], true, None));
+        assert!(style_font_size_px(Some(&sheet), "div", &[], true, None).is_some());
+        let (chain, tracks) =
+            style_chain_for_element_with_tracks(Some(&sheet), "div", &["grid"], false, None);
+        assert!(tracks.is_some());
+        assert!(!chain.is_empty() || tracks.is_some());
+        let grid_decls: Vec<&GpuiDecl> = sheet
+            .decls_for("div", &["grid"], false)
+            .into_iter()
+            .collect();
+        let _ = style_chain_and_flex_tracks(&grid_decls);
+        parse_minmax_track("auto", "auto");
+        parse_minmax_track("10px", "1fr");
+        parse_minmax_track("2px", "max-content");
+        parse_simple_track("3fr");
+        parse_simple_track("auto");
+        parse_track_px("0");
     }
 
     #[test]

@@ -2121,4 +2121,89 @@ mod tests {
             out.code
         );
     }
+
+    #[test]
+    fn img_static_src_swatch_accent_and_flex_tracks() {
+        let parsed = parse("<div>   </div>", "ws.html");
+        let out = emit_gpui(&parsed.template, "ws_view");
+        assert!(out.ok(), "{:?}", out.issues);
+
+        let img_static = parse(r#"<img src="icon.png" />"#, "img-static.html");
+        let out = emit_gpui(&img_static.template, "img_static_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("gpui::img"), "{}", out.code);
+
+        let img_empty = parse("<img />", "img-empty.html");
+        let out = emit_gpui(&img_empty.template, "img_empty_view");
+        assert!(out.ok(), "{:?}", out.issues);
+
+        let img_load = parse(
+            r#"<img src="icon.png" (load)="onLoad($event)" />"#,
+            "img-load.html",
+        );
+        let out = emit_gpui(&img_load.template, "img_load_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("emit_img_lifecycle_scoped"),
+            "{}",
+            out.code
+        );
+
+        let img_err = parse(
+            r#"<img src="icon.png" (error)="onError($event)" />"#,
+            "img-err.html",
+        );
+        let out = emit_gpui(&img_err.template, "img_err_view");
+        assert!(out.ok(), "{:?}", out.issues);
+
+        let swatch = parse(
+            r#"<span [attr.data-swatch]="accent" [attr.data-accent]="accent" [class.on]="on">x</span>"#,
+            "swatch.html",
+        );
+        assert!(swatch.ok(), "{:?}", swatch.diagnostics);
+        let out = emit_gpui(&swatch.template, "swatch_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("hex_to_gpui_rgb"), "{}", out.code);
+
+        let src = r#"
+            <div class="color-field">
+              @if (on) {
+                <div [class.color-field__palette--open]="paletteOpen">a</div>
+              } @else {
+                <div [class.color-field__palette--open]="paletteOpen">b</div>
+              }
+              @for (item of items; track item) {
+                <div [class.color-field__palette--open]="paletteOpen">{{ item }}</div>
+              }
+              <ng-template #tpl>
+                <div [class.color-field__palette--open]="paletteOpen">t</div>
+              </ng-template>
+            </div>
+        "#;
+        let parsed = parse(src, "has-nested.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let sheet = compile_scss_to_gpui_best_effort(
+            r"
+            .color-field:has(.color-field__palette--open) { color: #ce422b; }
+            .tracks {
+              display: grid;
+              grid-template-columns: auto minmax(0, 1fr);
+            }
+            ",
+        );
+        let out = emit_gpui_with_styles(&parsed.template, "has_nested_view", Some(&sheet));
+        assert!(out.ok(), "{:?}", out.issues);
+
+        let grid = parse(
+            r#"<div class="tracks"><span>a</span><span>b</span></div>"#,
+            "tracks.html",
+        );
+        let out = emit_gpui_with_styles(&grid.template, "tracks_view", Some(&sheet));
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("flex_shrink_0") || out.code.contains("flex_1"),
+            "{}",
+            out.code
+        );
+    }
 }

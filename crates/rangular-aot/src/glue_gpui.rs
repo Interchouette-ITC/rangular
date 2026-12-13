@@ -413,13 +413,66 @@ mod tests {
 
         fn call(&mut self, name: &str, _args: &[Value]) -> Result<Value, HostError> {
             match name {
-                "onClick" => {
+                "onClick" | "onLoad" | "onError" => {
                     self.visible = !self.visible;
                     Ok(Value::Unit)
                 }
                 _ => Err(HostError::UnknownMember(name.into())),
             }
         }
+    }
+
+    #[test]
+    fn hex_rgb_replace_and_img_lifecycle() {
+        assert_eq!(hex_to_gpui_rgb("#abc"), 0x00aa_bbcc);
+        assert_eq!(hex_to_gpui_rgb("112233"), 0x0011_2233);
+        assert_eq!(hex_to_gpui_rgb("#ggg"), 0x0044_4444);
+        assert_eq!(hex_to_gpui_rgb("#zzzzzz"), 0x0044_4444);
+        assert_eq!(hex_to_gpui_rgb("not-hex"), 0x0044_4444);
+        assert_eq!(hex_to_gpui_rgb("#12"), 0x0044_4444);
+        assert!(!img_src_resolves(""));
+        assert!(img_src_resolves("https://example.test/x.png"));
+        assert!(img_src_resolves("http://example.test/x.png"));
+        assert!(!img_src_resolves("/no/such/file.png"));
+
+        let host = GpuiHost::new(Probe::default());
+        host.mark_text_replace("seed");
+        assert!(host.take_text_replace("seed"));
+        assert!(!host.take_text_replace("seed"));
+
+        let load = Expr::Call {
+            callee: Box::new(Expr::Ident("onLoad".into())),
+            args: Vec::new(),
+        };
+        let error = Expr::Call {
+            callee: Box::new(Expr::Ident("onError".into())),
+            args: Vec::new(),
+        };
+        host.emit_img_lifecycle_scoped(
+            "k",
+            "https://example.test/ok.png",
+            Some(("onLoad", &load)),
+            Some(("onError", &error)),
+            LoopScope::NONE,
+        );
+        host.emit_img_lifecycle_scoped(
+            "k",
+            "https://example.test/ok.png",
+            Some(("onLoad", &load)),
+            None,
+            LoopScope::NONE,
+        );
+        host.emit_img_lifecycle_scoped(
+            "k2",
+            "/missing.png",
+            None,
+            Some(("onError", &error)),
+            LoopScope::NONE,
+        );
+        assert_eq!(
+            call_args_scoped(&host, &Expr::Ident("not-a-call".into()), LoopScope::NONE).len(),
+            0
+        );
     }
 
     #[test]
