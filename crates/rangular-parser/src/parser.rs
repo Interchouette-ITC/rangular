@@ -833,7 +833,7 @@ impl<'src> Parser<'src> {
         loop {
             match rest.find("{{") {
                 None => {
-                    // Remaining literal suffix (may be empty — skip it).
+                    // Remaining literal suffix (may be empty - skip it).
                     if !rest.is_empty() {
                         parts.push(Expr::Lit(crate::expr::Literal::Str(rest.to_owned())));
                     }
@@ -863,7 +863,7 @@ impl<'src> Parser<'src> {
             }
         }
         // Fold the parts into a left-associative Add chain.
-        // INVARIANT: parts is non-empty — we only reach here after at least one
+        // INVARIANT: parts is non-empty - we only reach here after at least one
         // successful parse_expr_from push, since the caller only calls this
         // function when the raw value contains "{{".
         let mut iter = parts.into_iter();

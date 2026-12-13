@@ -59,6 +59,16 @@ impl ColorFieldHost {
         self.apply_color(raw);
     }
 
+    #[must_use]
+    pub const fn palette_is_open(&self) -> bool {
+        self.palette_open
+    }
+
+    pub fn dismiss_overlays(&mut self) {
+        self.palette_open = false;
+        self.picker_open = false;
+    }
+
     fn apply_color(&mut self, raw: &str) {
         let normalized = normalize_hex(raw);
         self.has_override = normalized != DEFAULT_COLOR;
@@ -94,10 +104,15 @@ impl Host for ColorFieldHost {
             }
             "togglePalette" => {
                 self.palette_open = !self.palette_open;
+                // One overlay at a time: swatch strip vs kit ColorPicker.
+                if self.palette_open {
+                    self.picker_open = false;
+                }
                 Ok(Value::Unit)
             }
             "openColorPicker" => {
                 self.picker_open = true;
+                self.palette_open = false;
                 Ok(Value::Unit)
             }
             "onReset" => {

@@ -2,7 +2,7 @@
 
 use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
-    LayoutId, MouseMoveEvent, Style, Window,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, Style, Window,
 };
 
 use super::DemoRoot;
@@ -70,6 +70,17 @@ impl Element for HoverProbe {
                 let before = this.active_panel;
                 this.sync_hover_at(event.position);
                 if this.active_panel != before {
+                    cx.notify();
+                }
+            });
+        });
+        let entity = self.entity.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, _window, cx| {
+            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                return;
+            }
+            entity.update(cx, |this, cx| {
+                if this.dismiss_color_palette_if_outside(event.position) {
                     cx.notify();
                 }
             });

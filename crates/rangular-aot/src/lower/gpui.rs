@@ -458,11 +458,9 @@ fn lower_element(
     let classes = static_classes(&el.attrs);
     let class_refs: Vec<&str> = classes.iter().map(String::as_str).collect();
     let input_type = static_attr_value(&el.attrs, "type").unwrap_or("text");
-    let is_checkbox = tag == "input" && input_type == "checkbox";
-    // GPUI has no OS color picker; `type=color` is a swatch that opens the palette.
-    let is_color_input = tag == "input" && input_type == "color";
-    let is_text_input = tag == "input" && !is_checkbox && !is_color_input;
-    let is_img = tag == "img";
+    let kind = element_kind(tag, input_type);
+    let is_text_input = matches!(kind, ElementKind::TextInput);
+    let is_img = matches!(kind, ElementKind::Img);
     let (style_tokens_pre, flex_tracks) = style_chain_for_element_with_tracks(
         ctx.styles,
         tag,
@@ -482,245 +480,37 @@ fn lower_element(
 
     let load_event = event_attr(&el.attrs, "load");
     let error_event = event_attr(&el.attrs, "error");
-    let img_lifecycle = is_img && (load_event.is_some() || error_event.is_some());
     let mut img_element_id: Option<String> = None;
 
     let mut chain = if is_img {
-        let src_eval = bound_prop_expr(&el.attrs, "src").map_or_else(
-            || {
-                static_attr_value(&el.attrs, "src").map_or_else(
-                    || quote! { String::new() },
-                    |src| {
-                        let lit = Literal::string(src);
-                        quote! { #lit.to_owned() }
-                    },
-                )
-            },
-            |src_expr| {
-                let ex = hoist.hoist_expr(src_expr);
-                let loop_scope = scope_loop(scope);
-                quote! { host.prop_str_scoped(&#ex, #loop_scope) }
-            },
-        );
-        if img_lifecycle {
-            let n = hoist.next_element_id_index();
-            let id = format!("rangular-img-{n}");
-            img_element_id = Some(id.clone());
-            let key_lit = Literal::string(&id);
-            let loop_scope = scope_loop(scope);
-            let load_arg = load_event.map_or_else(
-                || quote! { None },
-                |expr| {
-                    let name = Literal::string(&event_handler_name(expr));
-                    let ex = hoist.hoist_expr(expr);
-                    quote! { Some((#name, &#ex)) }
-                },
-            );
-            let error_arg = error_event.map_or_else(
-                || quote! { None },
-                |expr| {
-                    let name = Literal::string(&event_handler_name(expr));
-                    let ex = hoist.hoist_expr(expr);
-                    quote! { Some((#name, &#ex)) }
-                },
-            );
-            quote! {
-                {
-                    let __rangular_img_src = #src_eval;
-                    host.emit_img_lifecycle_scoped(
-                        #key_lit,
-                        __rangular_img_src.as_str(),
-                        #load_arg,
-                        #error_arg,
-                        #loop_scope,
-                    );
-                    // `img(String)` is Embedded/URI; file paths need PathBuf (decor/hero).
-                    if __rangular_img_src.starts_with("http://")
-                        || __rangular_img_src.starts_with("https://")
-                    {
-                        gpui::img(__rangular_img_src)
-                    } else {
-                        gpui::img(std::path::PathBuf::from(__rangular_img_src))
-                    }
-                }
-            }
-        } else if static_attr_value(&el.attrs, "src").is_none()
-            && bound_prop_expr(&el.attrs, "src").is_none()
-        {
-            quote! { gpui::div().flex().flex_col() }
-        } else {
-            quote! {
-                {
-                    let __rangular_img_src = #src_eval;
-                    if __rangular_img_src.starts_with("http://")
-                        || __rangular_img_src.starts_with("https://")
-                    {
-                        gpui::img(__rangular_img_src)
-                    } else {
-                        gpui::img(std::path::PathBuf::from(__rangular_img_src))
-                    }
-                }
-            }
-        }
+        img_element_chain(
+            &el.attrs,
+            scope,
+            hoist,
+            load_event,
+            error_event,
+            &mut img_element_id,
+        )
     } else {
-        let mut chain = quote! { gpui::div() };
-        chain = quote! { #chain.flex().flex_col() };
-        match tag {
-            "tr" => {
-                chain = quote! {
-                    #chain
-                        .flex_row()
-                        .w_full()
-                };
-            }
-            "th" | "td" => {
-                chain = quote! { #chain.flex_shrink_0() };
-            }
-            "button" => {
-                // Baseline only; panel SCSS (e.g. seed-bar `.btn` 6px/12px) overrides.
-                // occlude: own the hitbox so decor layers cannot steal clicks.
-                chain = quote! {
-                    #chain
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .border_1()
-                        .cursor_pointer()
-                        .occlude()
-                };
-            }
-            "input" if is_color_input => {
-                chain = quote! {
-                    #chain
-                        .flex_row()
-                        .items_center()
-                        .justify_center()
-                        .border_1()
-                        .cursor_pointer()
-                };
-            }
-            "input" if is_text_input => {
-                // Fixed box when SCSS has no width; otherwise fill the track (e.g. two-way).
-                let fill = width_is_full(ctx.styles, tag, &class_refs, as_host, Some(input_type));
-                // Skip baseline pad when SCSS sets padding (otherwise py_1 stacks under SCSS py).
-                let pad = if style_has_padding(
-                    ctx.styles,
-                    tag,
-                    &class_refs,
-                    as_host,
-                    Some(input_type),
-                ) {
-                    quote! {}
-                } else {
-                    quote! { .px_2().py_1() }
-                };
-                // Browser `line-height: normal` ≈ 1.45× font-size (use px; rems are window rem).
-                let font_px = style_font_size_px(
-                    ctx.styles,
-                    tag,
-                    &class_refs,
-                    as_host,
-                    Some(input_type),
-                )
-                .unwrap_or(14.0);
-                // One decimal (browser normal ≈ 20.3px at 14px).
-                let line_px = (font_px * 1.45 * 10.0).round() / 10.0;
-                chain = if fill {
-                    quote! {
-                        #chain
-                            .flex_row()
-                            .items_center()
-                            .border_1()
-                            #pad
-                            .w_full()
-                            .min_w(gpui::px(0.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .line_height(gpui::px(#line_px))
-                    }
-                } else {
-                    quote! {
-                        #chain
-                            .flex_row()
-                            .items_center()
-                            .border_1()
-                            #pad
-                            .w(gpui::px(224.))
-                            .min_w(gpui::px(0.))
-                            .max_w(gpui::px(224.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .line_height(gpui::px(#line_px))
-                    }
-                };
-            }
-            _ => {}
-        }
-        chain
+        div_tag_baseline(tag, kind, input_type, ctx, &class_refs, as_host)
     };
-    let style_tokens = style_tokens_pre;
-    chain = quote! { #chain #style_tokens };
-    let loop_scope_styles = scope_loop(scope);
-    if let Some(sheet) = ctx.styles {
-        for (child_class, decls) in sheet.has_class_rules_for(&class_refs) {
-            let Some(has_expr) = find_class_binding_expr(&el.children, child_class) else {
-                continue;
-            };
-            let has_style = style_chain_from_decls(&decls);
-            if has_style.is_empty() {
-                continue;
-            }
-            let ex = hoist.hoist_expr(has_expr);
-            chain = quote! {
-                #chain.when(host.eval_truthy_scoped(&#ex, #loop_scope_styles), |el| {
-                    el #has_style
-                })
-            };
-        }
-    }
+    chain = quote! { #chain #style_tokens_pre };
+    chain = apply_has_class_styles(chain, el, ctx, scope, hoist, &class_refs);
 
     let disabled_expr = bound_prop_expr(&el.attrs, "disabled");
 
-    let (needs_id, event_tokens, prop_tokens) = lower_element_attrs(
+    let (needs_id, event_tokens, prop_tokens) =
+        lower_element_attrs(&el.attrs, issues, scope, hoist, ctx, disabled_expr, kind);
+    chain = attach_element_id(
+        chain,
         &el.attrs,
-        issues,
+        tag,
         scope,
         hoist,
-        ctx,
-        disabled_expr,
-        &ElementKind {
-            is_checkbox,
-            is_text_input,
-            is_color_input,
-            is_img,
-        },
+        img_element_id.as_deref(),
+        needs_id,
     );
-    if let Some(ref img_id) = img_element_id {
-        let id_lit = Literal::string(img_id);
-        chain = quote! { #chain.id(#id_lit) };
-    } else if needs_id {
-        // Prefer the template HTML id (e.g. demo-seed-input) so GPUI element state /
-        // focus handles stay unique across panels that each emit rangular-input-0.
-        if let Some(html_id) = static_attr_value(&el.attrs, "id") {
-            let id_lit = Literal::string(html_id);
-            chain = quote! { #chain.id(#id_lit) };
-        } else {
-            let n = hoist.next_element_id_index();
-            let prefix = Literal::string(tag);
-            if scope.loop_item.is_some() {
-                chain = quote! {
-                    #chain.id(format!("rangular-{}-{}-{}", #prefix, #n, __rangular_index))
-                };
-            } else {
-                let id_lit = Literal::string(&format!("rangular-{tag}-{n}"));
-                chain = quote! { #chain.id(#id_lit) };
-            }
-        }
-    }
     if is_text_input {
-        // occlude: own the hitbox so decor / scroll siblings cannot steal click-to-focus.
-        // IBeam + focusable + tab: match DOM <input> focus/typing entry.
-        // Click-to-replace + keys are wired in text_input_key_handler.
         chain = quote! {
             #chain
                 .occlude()
@@ -729,20 +519,12 @@ fn lower_element(
                 .tab_index(0)
         };
     }
-
     let children = if is_img {
         quote! {}
     } else {
         child_attach
     };
-
-    let element = quote! {
-        #chain
-            #prop_tokens
-            #event_tokens
-            #children
-    };
-    // CSS z-index → deferred paint after ancestors (parent border/bg cannot cover overlays).
+    let element = quote! { #chain #prop_tokens #event_tokens #children };
     if let Some(z) = z_index_priority(ctx.styles, tag, &class_refs, as_host) {
         Some(quote! { gpui::deferred(#element).with_priority(#z as usize) })
     } else {
@@ -750,11 +532,265 @@ fn lower_element(
     }
 }
 
-struct ElementKind {
-    is_checkbox: bool,
-    is_text_input: bool,
-    is_color_input: bool,
-    is_img: bool,
+fn attach_element_id(
+    chain: TokenStream,
+    attrs: &[Attr],
+    tag: &str,
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+    img_id: Option<&str>,
+    needs_id: bool,
+) -> TokenStream {
+    if let Some(img_id) = img_id {
+        let id_lit = Literal::string(img_id);
+        return quote! { #chain.id(#id_lit) };
+    }
+    if !needs_id {
+        return chain;
+    }
+    // Prefer template HTML id so focus handles stay unique across panels.
+    if let Some(html_id) = static_attr_value(attrs, "id") {
+        let id_lit = Literal::string(html_id);
+        return quote! { #chain.id(#id_lit) };
+    }
+    let n = hoist.next_element_id_index();
+    let prefix = Literal::string(tag);
+    if scope.loop_item.is_some() {
+        quote! { #chain.id(format!("rangular-{}-{}-{}", #prefix, #n, __rangular_index)) }
+    } else {
+        let id_lit = Literal::string(&format!("rangular-{tag}-{n}"));
+        quote! { #chain.id(#id_lit) }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ElementKind {
+    Checkbox,
+    TextInput,
+    ColorInput,
+    Img,
+    Other,
+}
+
+fn element_kind(tag: &str, input_type: &str) -> ElementKind {
+    if tag == "img" {
+        return ElementKind::Img;
+    }
+    if tag != "input" {
+        return ElementKind::Other;
+    }
+    match input_type {
+        "checkbox" => ElementKind::Checkbox,
+        "color" => ElementKind::ColorInput,
+        _ => ElementKind::TextInput,
+    }
+}
+
+fn img_element_chain(
+    attrs: &[Attr],
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+    load_event: Option<&Expr>,
+    error_event: Option<&Expr>,
+    img_element_id: &mut Option<String>,
+) -> TokenStream {
+    let src_eval = bound_prop_expr(attrs, "src").map_or_else(
+        || {
+            static_attr_value(attrs, "src").map_or_else(
+                || quote! { String::new() },
+                |src| {
+                    let lit = Literal::string(src);
+                    quote! { #lit.to_owned() }
+                },
+            )
+        },
+        |src_expr| {
+            let ex = hoist.hoist_expr(src_expr);
+            let loop_scope = scope_loop(scope);
+            quote! { host.prop_str_scoped(&#ex, #loop_scope) }
+        },
+    );
+    let img_lifecycle = load_event.is_some() || error_event.is_some();
+    if img_lifecycle {
+        let n = hoist.next_element_id_index();
+        let id = format!("rangular-img-{n}");
+        *img_element_id = Some(id.clone());
+        let key_lit = Literal::string(&id);
+        let loop_scope = scope_loop(scope);
+        let load_arg = load_event.map_or_else(
+            || quote! { None },
+            |expr| {
+                let name = Literal::string(&event_handler_name(expr));
+                let ex = hoist.hoist_expr(expr);
+                quote! { Some((#name, &#ex)) }
+            },
+        );
+        let error_arg = error_event.map_or_else(
+            || quote! { None },
+            |expr| {
+                let name = Literal::string(&event_handler_name(expr));
+                let ex = hoist.hoist_expr(expr);
+                quote! { Some((#name, &#ex)) }
+            },
+        );
+        quote! {
+            {
+                let __rangular_img_src = #src_eval;
+                host.emit_img_lifecycle_scoped(
+                    #key_lit,
+                    __rangular_img_src.as_str(),
+                    #load_arg,
+                    #error_arg,
+                    #loop_scope,
+                );
+                if __rangular_img_src.starts_with("http://")
+                    || __rangular_img_src.starts_with("https://")
+                {
+                    gpui::img(__rangular_img_src)
+                } else {
+                    gpui::img(std::path::PathBuf::from(__rangular_img_src))
+                }
+            }
+        }
+    } else if static_attr_value(attrs, "src").is_none() && bound_prop_expr(attrs, "src").is_none() {
+        quote! { gpui::div().flex().flex_col() }
+    } else {
+        quote! {
+            {
+                let __rangular_img_src = #src_eval;
+                if __rangular_img_src.starts_with("http://")
+                    || __rangular_img_src.starts_with("https://")
+                {
+                    gpui::img(__rangular_img_src)
+                } else {
+                    gpui::img(std::path::PathBuf::from(__rangular_img_src))
+                }
+            }
+        }
+    }
+}
+
+fn apply_has_class_styles(
+    mut chain: TokenStream,
+    el: &Element,
+    ctx: &LowerCtx<'_>,
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+    class_refs: &[&str],
+) -> TokenStream {
+    let Some(sheet) = ctx.styles else {
+        return chain;
+    };
+    let loop_scope_styles = scope_loop(scope);
+    for (child_class, decls) in sheet.has_class_rules_for(class_refs) {
+        let Some(has_expr) = find_class_binding_expr(&el.children, child_class) else {
+            continue;
+        };
+        let has_style = style_chain_from_decls(&decls);
+        if has_style.is_empty() {
+            continue;
+        }
+        let ex = hoist.hoist_expr(has_expr);
+        chain = quote! {
+            #chain.when(host.eval_truthy_scoped(&#ex, #loop_scope_styles), |el| {
+                el #has_style
+            })
+        };
+    }
+    chain
+}
+
+fn div_tag_baseline(
+    tag: &str,
+    kind: ElementKind,
+    input_type: &str,
+    ctx: &LowerCtx<'_>,
+    class_refs: &[&str],
+    as_host: bool,
+) -> TokenStream {
+    let mut chain = quote! { gpui::div().flex().flex_col() };
+    match tag {
+        "tr" => {
+            chain = quote! { #chain.flex_row().w_full() };
+        }
+        "th" | "td" => {
+            chain = quote! { #chain.flex_shrink_0() };
+        }
+        "button" => {
+            // Baseline only; panel SCSS overrides. occlude: own the hitbox.
+            chain = quote! {
+                #chain
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .cursor_pointer()
+                    .occlude()
+            };
+        }
+        "input" if matches!(kind, ElementKind::ColorInput) => {
+            chain = quote! {
+                #chain
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .cursor_pointer()
+            };
+        }
+        "input" if matches!(kind, ElementKind::TextInput) => {
+            chain = text_input_baseline(&chain, tag, input_type, ctx, class_refs, as_host);
+        }
+        _ => {}
+    }
+    chain
+}
+
+fn text_input_baseline(
+    chain: &TokenStream,
+    tag: &str,
+    input_type: &str,
+    ctx: &LowerCtx<'_>,
+    class_refs: &[&str],
+    as_host: bool,
+) -> TokenStream {
+    let fill = width_is_full(ctx.styles, tag, class_refs, as_host, Some(input_type));
+    let pad = if style_has_padding(ctx.styles, tag, class_refs, as_host, Some(input_type)) {
+        quote! {}
+    } else {
+        quote! { .px_2().py_1() }
+    };
+    let font_px =
+        style_font_size_px(ctx.styles, tag, class_refs, as_host, Some(input_type)).unwrap_or(14.0);
+    let line_px = (font_px * 1.45 * 10.0).round() / 10.0;
+    if fill {
+        quote! {
+            #chain
+                .flex_row()
+                .items_center()
+                .border_1()
+                #pad
+                .w_full()
+                .min_w(gpui::px(0.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .line_height(gpui::px(#line_px))
+        }
+    } else {
+        quote! {
+            #chain
+                .flex_row()
+                .items_center()
+                .border_1()
+                #pad
+                .w(gpui::px(224.))
+                .min_w(gpui::px(0.))
+                .max_w(gpui::px(224.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .line_height(gpui::px(#line_px))
+        }
+    }
 }
 
 fn notify_bound(host_ident: &TokenStream) -> TokenStream {
@@ -999,7 +1035,7 @@ fn lower_element_attrs(
     hoist: &mut HoistState,
     ctx: &LowerCtx<'_>,
     disabled_expr: Option<&Expr>,
-    kind: &ElementKind,
+    kind: ElementKind,
 ) -> (bool, TokenStream, TokenStream) {
     let mut needs_id = false;
     let mut event_tokens = TokenStream::new();
@@ -1007,13 +1043,66 @@ fn lower_element_attrs(
     let disabled_ex = disabled_expr.map(|expr| hoist.hoist_expr(expr));
     let loop_scope = scope_loop(scope);
 
+    needs_id |= wire_kind_controls(
+        attrs,
+        kind,
+        scope,
+        hoist,
+        disabled_ex.as_ref(),
+        &mut event_tokens,
+    );
+    let mut out = AttrBindOut {
+        needs_id: false,
+        event_tokens: &mut event_tokens,
+        prop_tokens: &mut prop_tokens,
+    };
+    collect_attr_bindings(
+        &AttrBindIn {
+            attrs,
+            scope,
+            ctx,
+            kind,
+            loop_scope: &loop_scope,
+            disabled_ex: disabled_ex.as_ref(),
+        },
+        issues,
+        hoist,
+        &mut out,
+    );
+    needs_id |= out.needs_id;
+    (needs_id, event_tokens, prop_tokens)
+}
+
+struct AttrBindIn<'a> {
+    attrs: &'a [Attr],
+    scope: &'a Scope<'a>,
+    ctx: &'a LowerCtx<'a>,
+    kind: ElementKind,
+    loop_scope: &'a TokenStream,
+    disabled_ex: Option<&'a TokenStream>,
+}
+
+struct AttrBindOut<'a> {
+    needs_id: bool,
+    event_tokens: &'a mut TokenStream,
+    prop_tokens: &'a mut TokenStream,
+}
+
+fn wire_kind_controls(
+    attrs: &[Attr],
+    kind: ElementKind,
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+    disabled_ex: Option<&TokenStream>,
+    event_tokens: &mut TokenStream,
+) -> bool {
     let value_expr = bound_prop_expr(attrs, "value");
     let checked_expr = bound_prop_expr(attrs, "checked");
     let input_event = event_attr(attrs, "input");
     let change_event = event_attr(attrs, "change");
+    let mut needs_id = false;
 
-    // Text fields: focusable key entry writes through (input) / banana.
-    if kind.is_text_input
+    if matches!(kind, ElementKind::TextInput)
         && let (Some(value_expr), Some(handler_expr)) = (value_expr, input_event.or(change_event))
     {
         needs_id = true;
@@ -1030,12 +1119,11 @@ fn lower_element_attrs(
             &value_ex,
             binding,
             scope,
-            disabled_ex.as_ref(),
+            disabled_ex,
         ));
     }
 
-    // Checkboxes: click toggles and fires (change) / banana.
-    if kind.is_checkbox
+    if matches!(kind, ElementKind::Checkbox)
         && let (Some(checked_expr), Some(handler_expr)) =
             (checked_expr, change_event.or(input_event))
     {
@@ -1045,12 +1133,11 @@ fn lower_element_attrs(
             handler_expr,
             scope,
             hoist,
-            disabled_ex.as_ref(),
+            disabled_ex,
         ));
     }
 
-    // Color well: GPUI has no OS dialog; host opens kit ColorPicker.
-    if kind.is_color_input {
+    if matches!(kind, ElementKind::ColorInput) {
         needs_id = true;
         let open = Expr::Call {
             callee: Box::new(Expr::Ident("openColorPicker".into())),
@@ -1061,50 +1148,65 @@ fn lower_element_attrs(
             "openColorPicker",
             &open_ex,
             scope,
-            disabled_ex.as_ref(),
+            disabled_ex,
             "click",
             &empty_event_value(),
         ));
     }
+    needs_id
+}
 
+fn collect_attr_bindings(
+    input: &AttrBindIn<'_>,
+    issues: &mut Vec<AotIssue>,
+    hoist: &mut HoistState,
+    out: &mut AttrBindOut<'_>,
+) {
+    let AttrBindIn {
+        attrs,
+        scope,
+        ctx,
+        kind,
+        loop_scope,
+        disabled_ex,
+    } = *input;
     let empty_value = empty_event_value();
     for attr in attrs {
         match attr {
             Attr::Event { name, expr, .. } | Attr::Output { name, expr, .. } => {
-                needs_id = true;
+                out.needs_id = true;
                 let handler = event_handler_name(expr);
                 let ex = hoist.hoist_expr(expr);
                 match name.as_str() {
                     "click" => {
-                        event_tokens.extend(click_handler_tokens(
+                        out.event_tokens.extend(click_handler_tokens(
                             &handler,
                             &ex,
                             scope,
-                            disabled_ex.as_ref(),
+                            disabled_ex,
                             "click",
                             &empty_value,
                         ));
                     }
                     "input" | "change" => {
-                        // Wired above for text/checkbox; color well uses palette click.
-                        if kind.is_text_input || kind.is_checkbox || kind.is_color_input {
+                        if matches!(
+                            kind,
+                            ElementKind::TextInput
+                                | ElementKind::Checkbox
+                                | ElementKind::ColorInput
+                        ) {
                             continue;
                         }
-                        event_tokens.extend(click_handler_tokens(
+                        out.event_tokens.extend(click_handler_tokens(
                             &handler,
                             &ex,
                             scope,
-                            disabled_ex.as_ref(),
+                            disabled_ex,
                             name,
                             &empty_value,
                         ));
                     }
-                    "load" | "error" => {
-                        // Wired on `<img>` via [`GpuiHost::emit_img_lifecycle_scoped`].
-                    }
-                    "focus" => {
-                        // No DOM focus emit on GPUI; accept so templates compile.
-                    }
+                    "load" | "error" | "focus" => {}
                     other => {
                         issues.push(AotIssue::error(
                             "RANG411",
@@ -1114,22 +1216,23 @@ fn lower_element_attrs(
                 }
             }
             Attr::Property { name, expr, .. } | Attr::Input { name, expr, .. } => {
-                prop_tokens.extend(prop_binding_tokens(
+                out.prop_tokens.extend(prop_binding_tokens(
                     name,
                     expr,
                     hoist,
-                    &loop_scope,
-                    disabled_ex.as_ref(),
-                    kind.is_img,
-                    kind.is_color_input,
+                    loop_scope,
+                    disabled_ex,
+                    matches!(kind, ElementKind::Img),
+                    matches!(kind, ElementKind::ColorInput),
                 ));
             }
             Attr::Class { name, expr, .. } => {
-                prop_tokens.extend(class_binding_tokens(name, expr, hoist, ctx, &loop_scope));
+                out.prop_tokens
+                    .extend(class_binding_tokens(name, expr, hoist, ctx, loop_scope));
             }
             Attr::Attribute { name, expr, .. } if name == "data-swatch" => {
                 let ex = hoist.hoist_expr(expr);
-                prop_tokens.extend(quote! {
+                out.prop_tokens.extend(quote! {
                     .bg(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
                         &host.prop_str_scoped(&#ex, #loop_scope),
                     )))
@@ -1137,7 +1240,7 @@ fn lower_element_attrs(
             }
             Attr::Attribute { name, expr, .. } if name == "data-accent" => {
                 let ex = hoist.hoist_expr(expr);
-                prop_tokens.extend(quote! {
+                out.prop_tokens.extend(quote! {
                     .text_color(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
                         &host.prop_str_scoped(&#ex, #loop_scope),
                     )))
@@ -1146,7 +1249,6 @@ fn lower_element_attrs(
             Attr::Static { .. } | Attr::Attribute { .. } | Attr::Ref { .. } => {}
         }
     }
-    (needs_id, event_tokens, prop_tokens)
 }
 
 fn prop_binding_tokens(
@@ -1325,7 +1427,7 @@ fn lower_child_attach(
                     let child = if let Some(tracks) = flex_tracks {
                         let track = tracks.get(track_i).copied().unwrap_or(GridTrack::Flex);
                         track_i = track_i.saturating_add(1);
-                        wrap_child_for_track(&track, part)
+                        wrap_child_for_track(&track, &part)
                     } else {
                         part
                     };

@@ -7,6 +7,7 @@ use rangular_css::{GpuiDecl, GpuiStyleSheet};
 /// Build a fluent style token chain for `tag` using `sheet` (and optional host/class context).
 ///
 /// Declarations without a GPUI fluent mapping are skipped (no diagnostic).
+#[must_use]
 pub fn style_chain_for_reporting(
     sheet: Option<&GpuiStyleSheet>,
     tag: &str,
@@ -17,6 +18,7 @@ pub fn style_chain_for_reporting(
 }
 
 /// Like [`style_chain_for_reporting`], with optional `input type` for typed rules.
+#[must_use]
 pub fn style_chain_for_element(
     sheet: Option<&GpuiStyleSheet>,
     tag: &str,
@@ -28,6 +30,7 @@ pub fn style_chain_for_element(
 }
 
 /// Style chain and optional flex-emulated grid tracks for mixed templates.
+#[must_use]
 pub fn style_chain_for_element_with_tracks(
     sheet: Option<&GpuiStyleSheet>,
     tag: &str,
@@ -42,12 +45,14 @@ pub fn style_chain_for_element_with_tracks(
 }
 
 /// Fluent chain for an explicit decl list (e.g. `:has` rule bodies).
+#[must_use]
 pub fn style_chain_from_decls(decls: &[&GpuiDecl]) -> TokenStream {
     style_chain_and_flex_tracks(decls).0
 }
 
 /// Style chain plus optional flex-track list when CSS grid tracks cannot map to
 /// equal [`grid_cols`] (GPUI has no per-track `minmax` / `auto` template API).
+#[must_use]
 pub fn style_chain_and_flex_tracks(decls: &[&GpuiDecl]) -> (TokenStream, Option<Vec<GridTrack>>) {
     let tracks = decls
         .iter()
@@ -99,7 +104,8 @@ pub enum GridTrack {
 }
 
 /// Wrap a child so it participates as one flex-emulated grid track.
-pub fn wrap_child_for_track(track: &GridTrack, child: TokenStream) -> TokenStream {
+#[must_use]
+pub fn wrap_child_for_track(track: &GridTrack, child: &TokenStream) -> TokenStream {
     match track {
         GridTrack::Auto => quote! {
             gpui::div().flex_shrink_0().child(#child)
@@ -175,11 +181,7 @@ pub fn style_has_padding(
         .any(|d| {
             matches!(
                 d.property.as_str(),
-                "padding"
-                    | "padding-top"
-                    | "padding-right"
-                    | "padding-bottom"
-                    | "padding-left"
+                "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left"
             )
         })
 }
@@ -213,6 +215,12 @@ fn parse_z_index(value: &str) -> Option<u32> {
 fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
     let prop = decl.property.as_str();
     let value = decl.value.as_str();
+    decl_tokens_layout(prop, value)
+        .or_else(|| decl_tokens_box(prop, value))
+        .or_else(|| decl_tokens_paint(prop, value))
+}
+
+fn decl_tokens_layout(prop: &str, value: &str) -> Option<TokenStream> {
     match prop {
         "display" => match value {
             // CSS flex defaults to row; AOT nodes start as flex_col, so reset direction.
@@ -240,8 +248,6 @@ fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
         "right" => length_method("right", value),
         "bottom" => length_method("bottom", value),
         "left" => length_method("left", value),
-        // Handled by wrapping the element in `gpui::deferred(...).with_priority(n)`.
-        "z-index" => Some(quote! {}),
         "flex-direction" => match value {
             "column" => Some(quote! { .flex_col() }),
             "column-reverse" => Some(quote! { .flex_col_reverse() }),
@@ -279,16 +285,60 @@ fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
         "min-height" => length_method("min_h", value),
         "max-width" => length_method("max_w", value),
         "max-height" => length_method("max_h", value),
-        "padding" => box_shorthand_tokens("p", "pt", "pr", "pb", "pl", "py", "px", value),
+        "flex" => Some(quote! { .flex() }),
+        "flex-shrink" => match value {
+            "0" => Some(quote! { .flex_shrink_0() }),
+            _ => Some(quote! { .flex_shrink_1() }),
+        },
+        "flex-wrap" => match value {
+            "wrap" => Some(quote! { .flex_wrap() }),
+            "nowrap" => Some(quote! { .flex_nowrap() }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn decl_tokens_box(prop: &str, value: &str) -> Option<TokenStream> {
+    match prop {
+        "padding" => box_shorthand_tokens(
+            &BoxMethodNames {
+                all: "p",
+                top: "pt",
+                right: "pr",
+                bottom: "pb",
+                left: "pl",
+                block: "py",
+                inline: "px",
+            },
+            value,
+        ),
         "padding-top" => length_method("pt", value),
         "padding-right" => length_method("pr", value),
         "padding-bottom" => length_method("pb", value),
         "padding-left" => length_method("pl", value),
-        "margin" => box_shorthand_tokens("m", "mt", "mr", "mb", "ml", "my", "mx", value),
+        "margin" => box_shorthand_tokens(
+            &BoxMethodNames {
+                all: "m",
+                top: "mt",
+                right: "mr",
+                bottom: "mb",
+                left: "ml",
+                block: "my",
+                inline: "mx",
+            },
+            value,
+        ),
         "margin-top" => length_method("mt", value),
         "margin-right" => length_method("mr", value),
         "margin-bottom" => length_method("mb", value),
         "margin-left" => length_method("ml", value),
+        _ => None,
+    }
+}
+
+fn decl_tokens_paint(prop: &str, value: &str) -> Option<TokenStream> {
+    match prop {
         "background" | "background-color" => color_method("bg", value),
         "color" => color_method("text_color", value),
         "opacity" => {
@@ -329,31 +379,21 @@ fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
             "default" => Some(quote! { .cursor_default() }),
             _ => None,
         },
-        "flex" => Some(quote! { .flex() }),
-        "flex-shrink" => match value {
-            "0" => Some(quote! { .flex_shrink_0() }),
-            _ => Some(quote! { .flex_shrink_1() }),
-        },
-        "flex-wrap" => match value {
-            "wrap" => Some(quote! { .flex_wrap() }),
-            "nowrap" => Some(quote! { .flex_nowrap() }),
-            _ => None,
-        },
         "visibility" => match value {
             // `.hidden()` sets display:none; open states must restore a display.
             "hidden" => Some(quote! { .hidden() }),
             "visible" => Some(quote! { .grid() }),
             _ => None,
         },
-        // Accepted in the CSS IR for demo SCSS; no GPUI fluent equivalent yet.
-        "overflow" | "overflow-x" | "overflow-y" | "white-space" | "text-overflow"
+        // Accepted in the CSS IR; no GPUI fluent yet (z-index wraps via deferred).
+        "z-index" | "overflow" | "overflow-x" | "overflow-y" | "white-space" | "text-overflow"
         | "text-transform" | "pointer-events" | "object-fit" => Some(quote! {}),
         _ => None,
     }
 }
 
 fn parse_grid_cols(value: &str) -> Option<u16> {
-    parse_grid_tracks(value).map(|t| t.len() as u16)
+    parse_grid_tracks(value).map(|t| u16::try_from(t.len()).unwrap_or(u16::MAX))
 }
 
 fn grid_tracks_need_flex(tracks: &[GridTrack]) -> bool {
@@ -539,39 +579,40 @@ fn length_method(method: &str, value: &str) -> Option<TokenStream> {
     None
 }
 
+struct BoxMethodNames<'a> {
+    all: &'a str,
+    top: &'a str,
+    right: &'a str,
+    bottom: &'a str,
+    left: &'a str,
+    block: &'a str,
+    inline: &'a str,
+}
+
 /// CSS box shorthand: 1 / 2 / 4 lengths → GPUI `p`/`py`/`px` (or margin equivalents).
-fn box_shorthand_tokens(
-    all: &str,
-    top: &str,
-    right: &str,
-    bottom: &str,
-    left: &str,
-    block: &str,
-    inline: &str,
-    value: &str,
-) -> Option<TokenStream> {
+fn box_shorthand_tokens(names: &BoxMethodNames<'_>, value: &str) -> Option<TokenStream> {
     let parts: Vec<&str> = value.split_whitespace().collect();
     match parts.as_slice() {
-        [one] => length_method(all, one),
+        [one] => length_method(names.all, one),
         [block_v, inline_v] => {
-            let a = length_method(block, block_v)?;
-            let b = length_method(inline, inline_v)?;
+            let a = length_method(names.block, block_v)?;
+            let b = length_method(names.inline, inline_v)?;
             let mut out = a;
             out.extend(b);
             Some(out)
         }
         [t, r, b, l] => {
-            let mut out = length_method(top, t)?;
-            out.extend(length_method(right, r)?);
-            out.extend(length_method(bottom, b)?);
-            out.extend(length_method(left, l)?);
+            let mut out = length_method(names.top, t)?;
+            out.extend(length_method(names.right, r)?);
+            out.extend(length_method(names.bottom, b)?);
+            out.extend(length_method(names.left, l)?);
             Some(out)
         }
         // 3-value: top | inline | bottom
         [t, inline_v, b] => {
-            let mut out = length_method(top, t)?;
-            out.extend(length_method(inline, inline_v)?);
-            out.extend(length_method(bottom, b)?);
+            let mut out = length_method(names.top, t)?;
+            out.extend(length_method(names.inline, inline_v)?);
+            out.extend(length_method(names.bottom, b)?);
             Some(out)
         }
         _ => None,

@@ -1,13 +1,13 @@
-//! Hero title, seed bar, and panel nav pills.
+//! Hero title, seed bar, and panel nav pills (shell from shared `main.css`).
 
 use std::path::PathBuf;
 
-use gpui::{div, img, prelude::*, px, rgb, Context, IntoElement, MouseMoveEvent, Window};
+use gpui::{Context, IntoElement, MouseMoveEvent, Window, div, img, prelude::*, px};
 
-use crate::assets::{DEMO_MAX_W, LOGO_PATH};
+use crate::assets::LOGO_PATH;
 use crate::components::seed_bar::seed_bar_view;
 use crate::nav::PANEL_NAV;
-use crate::theme;
+use crate::shell_styles;
 
 use super::DemoRoot;
 
@@ -18,78 +18,35 @@ impl DemoRoot {
             .map(|(id, label)| {
                 let pid = *id;
                 let active = pid == self.active_panel;
-                div()
+                let link = shell_styles::demo_nav_link()
                     .id(format!("nav-{pid}"))
-                    .px_2()
-                    .py_1()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if active {
-                        rgb(theme::ACCENT)
-                    } else {
-                        rgb(theme::BORDER)
-                    })
-                    .bg(if active {
-                        rgb(theme::SURFACE_HOVER)
-                    } else {
-                        rgb(theme::SURFACE_ELEVATED)
-                    })
-                    .text_color(if active {
-                        rgb(theme::TEXT_WHITE)
-                    } else {
-                        rgb(theme::TEXT_MUTED)
-                    })
-                    .text_size(px(11.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .cursor_pointer()
-                    .child(label.to_ascii_uppercase())
-                    .on_click(cx.listener(move |this, _, _window, _cx| {
-                        this.set_panel(pid, false);
-                    }))
-                    .into_any_element()
+                    .child(*label);
+                let link = if active {
+                    shell_styles::demo_nav_link_active(link)
+                } else {
+                    link
+                };
+                link.on_click(cx.listener(move |this, _, _window, _cx| {
+                    this.set_panel(pid, false);
+                }))
+                .into_any_element()
             })
             .collect();
 
-        div()
-            .w_full()
-            .max_w(px(DEMO_MAX_W))
-            .px_4()
-            .pt_6()
-            .flex()
-            .flex_col()
-            .mb_6()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .mb_1()
-                    .child(
-                        div()
-                            .text_size(px(24.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(rgb(theme::TEXT_WHITE))
-                            .child("rangular demo"),
-                    )
-                    .child(
-                        img(PathBuf::from(LOGO_PATH))
-                            .w(px(28.))
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .flex_shrink_0(),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .mb_3()
-                    .child(
-                        "Live AOT panels beside a floating code showcase - scroll a fixture, watch the source follow.",
-                    ),
-            )
-            .child(seed_bar_view(&self.seed_bar))
-            .child(div().flex().flex_wrap().gap_1().mt_3().children(nav))
+        shell_styles::demo_hero().child(
+            shell_styles::demo_hero_copy()
+                .child(
+                    shell_styles::demo_title()
+                        .child("rangular demo")
+                        .child(shell_styles::demo_title_logo(img(PathBuf::from(LOGO_PATH)))),
+                )
+                .child(shell_styles::demo_subtitle().child(
+                    "Live AOT panels beside a floating code showcase - scroll a fixture, watch the source follow.",
+                ))
+                .child(shell_styles::demo_hero_seed_bar().child(seed_bar_view(&self.seed_bar)))
+                .child(shell_styles::demo_nav().children(nav)),
+        )
     }
 
     pub(super) fn demo_column(
@@ -120,8 +77,12 @@ impl DemoRoot {
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, _cx| {
                     this.sync_hover_at(event.position);
                 }))
-                .child(self.hero(window, cx))
-                .children(self.panel_cards(cx)),
+                .child(
+                    shell_styles::demo_main()
+                        .w_full()
+                        .child(self.hero(window, cx))
+                        .children(self.panel_cards(cx)),
+                ),
         )
     }
 }

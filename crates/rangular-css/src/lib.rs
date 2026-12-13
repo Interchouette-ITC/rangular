@@ -12,7 +12,7 @@ pub use error::{CssIssue, CssResult};
 pub use globals::is_global_selector;
 pub use gpui_style::{
     GpuiDecl, GpuiPseudo, GpuiRule, GpuiStyleSheet, GpuiTarget, compile_scss_to_gpui,
-    compile_scss_to_gpui_best_effort, is_supported_property, parse_flat_css_to_gpui,
+    compile_scss_to_gpui_best_effort, parse_flat_css_to_gpui,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

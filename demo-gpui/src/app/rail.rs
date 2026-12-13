@@ -1,9 +1,9 @@
 //! Floating CODE rail (toggle strip + expandable source panel).
 
-use gpui::{div, hsla, prelude::*, px, rgb, BoxShadow, Context, IntoElement, SharedString};
+use gpui::{BoxShadow, Context, IntoElement, SharedString, div, hsla, prelude::*, px, rgb};
 
 use crate::assets::{RAIL_PANEL_W, RAIL_STRIP_W};
-use crate::showcase::{file_extension, file_stem, source_for, ShowcaseFile};
+use crate::showcase::{ShowcaseFile, file_extension, file_stem, source_for};
 use crate::theme;
 
 use super::DemoRoot;
@@ -28,6 +28,10 @@ impl DemoRoot {
             .border_1()
             .border_color(theme::showcase_border())
             .bg(theme::showcase_glass())
+            // Leptos `.showcase__toggle`: `box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35)`.
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(12.), hsla(0., 0., 0., 0.35)).blur_radius(px(40.)),
+            ])
             .occlude()
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _window, _cx| {
@@ -132,12 +136,9 @@ impl DemoRoot {
             .border_color(theme::showcase_border())
             .bg(theme::showcase_glass())
             // Leptos: `box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45)`.
-            .shadow(vec![BoxShadow::new(
-                px(0.),
-                px(18.),
-                hsla(0., 0., 0., 0.45),
-            )
-            .blur_radius(px(50.))])
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(18.), hsla(0., 0., 0., 0.45)).blur_radius(px(50.)),
+            ])
             .occlude()
             .child(
                 div()

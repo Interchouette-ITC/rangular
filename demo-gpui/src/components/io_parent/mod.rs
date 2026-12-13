@@ -58,10 +58,11 @@ pub fn io_parent_panel(
     parent: &GpuiHost<IoParentHost>,
     child: &GpuiHost<IoChildHost>,
 ) -> impl IntoElement {
+    // `.io-parent-wrap`: flex column, gap 0.75rem (from io_parent.scss).
     gpui::div()
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(gpui::px(12.))
         .child(io_parent_view(parent))
         .child(io_child_view(child))
 }

@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use gpui::{div, ease_in_out, img, prelude::*, px, Animation, AnimationExt};
+use gpui::{div, ease_in_out, hsla, img, prelude::*, px, Animation, AnimationExt, BoxShadow};
 
 use crate::assets::LOGO_PATH;
 use crate::demo_seed::seed_to_tick;
+use crate::shell_styles;
 
 const CRAB_COUNT: usize = 7;
 const MARK_COUNT: usize = 6;
@@ -71,7 +72,7 @@ pub fn demo_decor(seed: &str) -> impl IntoElement {
         let to = crab_to[index];
         let delay = if index % 2 == 1 { 0.37 } else { 0.0 };
         let float_ms = if index % 3 == 0 { 4600u64 } else { 3800 };
-        let glyph = div().child("🦀").with_animation(
+        let glyph = crab_glyph().with_animation(
             format!("decor-crab-float-{index}"),
             Animation::new(Duration::from_millis(float_ms))
                 .repeat()
@@ -84,19 +85,15 @@ pub fn demo_decor(seed: &str) -> impl IntoElement {
         );
         // No `.id()`: leptos decor uses pointer-events: none; GPUI ids create hitboxes
         // that steal clicks from panel buttons (Go / break / Generate).
-        div()
-            .absolute()
-            .opacity(0.75)
-            .child(glyph)
-            .with_animation(
-                format!("decor-crab-slide-{index}-{tick}"),
-                Animation::new(Duration::from_millis(500)).with_easing(ease_in_out),
-                move |el, d| {
-                    el.left(px(lerp(from.0, to.0, d)))
-                        .top(px(lerp(from.1, to.1, d)))
-                        .text_size(px(lerp(32. * from.2, 32. * to.2, d)))
-                },
-            )
+        div().absolute().child(glyph).with_animation(
+            format!("decor-crab-slide-{index}-{tick}"),
+            Animation::new(Duration::from_millis(500)).with_easing(ease_in_out),
+            move |el, d| {
+                el.left(px(lerp(from.0, to.0, d)))
+                    .top(px(lerp(from.1, to.1, d)))
+                    .text_size(px(lerp(32. * from.2, 32. * to.2, d)))
+            },
+        )
     });
 
     let marks = (0..MARK_COUNT).map(move |index| {
@@ -118,23 +115,20 @@ pub fn demo_decor(seed: &str) -> impl IntoElement {
                     el.mt(px(bob))
                 },
             );
-        div()
-            .absolute()
-            .child(logo)
-            .with_animation(
-                format!("decor-mark-slide-{index}-{tick}"),
-                Animation::new(Duration::from_millis(500)).with_easing(ease_in_out),
-                move |el, d| {
-                    let size = lerp(28. * from.2, 28. * to.2, d);
-                    el.left(px(lerp(from.0, to.0, d)))
-                        .top(px(lerp(from.1, to.1, d)))
-                        .w(px(size))
-                        .h(px(size))
-                },
-            )
+        div().absolute().child(logo).with_animation(
+            format!("decor-mark-slide-{index}-{tick}"),
+            Animation::new(Duration::from_millis(500)).with_easing(ease_in_out),
+            move |el, d| {
+                let size = lerp(28. * from.2, 28. * to.2, d);
+                el.left(px(lerp(from.0, to.0, d)))
+                    .top(px(lerp(from.1, to.1, d)))
+                    .w(px(size))
+                    .h(px(size))
+            },
+        )
     });
 
-    div()
+    shell_styles::demo_decor()
         .absolute()
         .inset_0()
         .overflow_hidden()
@@ -144,6 +138,28 @@ pub fn demo_decor(seed: &str) -> impl IntoElement {
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+/// `main.css`: `drop-shadow(0 2px 6px rgb(229 57 53 / 40%))` (glyph stays default 🦀).
+/// GPUI has no glyph drop-shadow; a tight shadow-only layer under the emoji approximates the glow.
+fn crab_glyph() -> gpui::Div {
+    let glow = hsla(0.01, 0.76, 0.55, 0.4);
+    shell_styles::demo_decor_crab()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .left(px(5.))
+                .top(px(16.))
+                .w(px(22.))
+                .h(px(6.))
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(2.), glow).blur_radius(px(6.)),
+                    BoxShadow::new(px(0.), px(4.), hsla(0.01, 0.76, 0.55, 0.22))
+                        .blur_radius(px(12.)),
+                ]),
+        )
+        .child("🦀")
 }
 
 const fn decor_hash(seed: u32, index: u32, kind: u32) -> u32 {

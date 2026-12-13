@@ -20,6 +20,7 @@ pub fn run() {
         .setup(|app| {
             // Close the window = exit the process (no orphan after Trunk dies).
             if let Some(win) = app.get_webview_window("main") {
+                let _ = win.maximize();
                 let app_handle = app.handle().clone();
                 win.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { .. } = event {

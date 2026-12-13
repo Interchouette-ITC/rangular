@@ -1,4 +1,4 @@
-//! Linux X11 helpers (from InterQuota): GPUI `WindowBounds::Maximized` alone is not enough.
+//! Linux X11 EWMH maximize: GPUI `WindowBounds::Maximized` alone is not enough.
 
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};

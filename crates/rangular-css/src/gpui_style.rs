@@ -65,7 +65,7 @@ impl GpuiStyleSheet {
         self.decls_for_element(tag, classes, as_host, None)
     }
 
-    /// Like [`decls_for`], with optional `input type="..."` for typed input rules.
+    /// Like [`Self::decls_for`], with optional `input type="..."` for typed input rules.
     #[must_use]
     pub fn decls_for_element(
         &self,
@@ -89,7 +89,6 @@ impl GpuiStyleSheet {
                 {
                     3
                 }
-                GpuiTarget::Has { .. } | GpuiTarget::InputType(_) => continue,
                 _ => continue,
             };
             for decl in &rule.decls {
@@ -121,10 +120,7 @@ impl GpuiStyleSheet {
             if !classes.contains(&subject_class.as_str()) {
                 continue;
             }
-            out.push((
-                child_class.as_str(),
-                rule.decls.iter().collect(),
-            ));
+            out.push((child_class.as_str(), rule.decls.iter().collect()));
         }
         out
     }
@@ -144,11 +140,12 @@ pub fn compile_scss_to_gpui(scss: &str) -> GpuiStyleSheet {
     }
 }
 
-/// Like [`compile_scss_to_gpui`], but keeps as many mapped rules as possible:
-/// resolves demo `--app-*` CSS variables, flattens descendant selectors to their
-/// rightmost simple target, and clears non-parse diagnostics.
+/// Lenient SCSS→GPUI compile for rich demo sheets.
 ///
-/// Always `ok` unless SCSS parse itself fails (`RANG301`).
+/// Keeps as many mapped rules as possible: resolves demo `--app-*` CSS
+/// variables, flattens descendant selectors to their rightmost simple target
+/// (slot text targets stay on the parent class), and clears non-parse
+/// diagnostics. Always `ok` unless SCSS parse itself fails (`RANG301`).
 #[must_use]
 pub fn compile_scss_to_gpui_best_effort(scss: &str) -> GpuiStyleSheet {
     match grass::from_string(scss.to_owned(), &grass::Options::default()) {
@@ -173,10 +170,21 @@ pub fn parse_flat_css_to_gpui(css: &str) -> GpuiStyleSheet {
 
 fn parse_flat_css_to_gpui_with(css: &str, lenient: bool) -> GpuiStyleSheet {
     let mut sheet = GpuiStyleSheet::default();
-    let css = strip_comments(css);
+    let css = strip_layer_imports(&strip_comments(css));
     let mut rest = css.as_str();
     while let Some((selector, body, next)) = next_rule(rest) {
         rest = next;
+        if selector.starts_with("@layer") {
+            let nested = parse_flat_css_to_gpui_with(body, lenient);
+            sheet.rules.extend(nested.rules);
+            if !lenient {
+                sheet.issues.extend(nested.issues);
+            }
+            continue;
+        }
+        if selector.starts_with("@keyframes") || selector.starts_with("@media") {
+            continue;
+        }
         let (decls, mut issues) = parse_decls(body);
         if lenient {
             let _ = &issues;
@@ -245,7 +253,7 @@ fn substitute_app_css_vars(css: &str) -> String {
         if let Some((_, hex)) = APP_CSS_VARS.iter().find(|(n, _)| *n == name) {
             out.push_str(hex);
         } else {
-            out.push_str(&rest[start..start + 4 + end + 1]);
+            out.push_str(&rest[start..=start + 4 + end]);
         }
         rest = &after[end + 1..];
     }
@@ -272,7 +280,7 @@ fn find_matching_paren(s: &str) -> Option<usize> {
 
 /// Returns whether `property` is in the supported GPUI mapping set.
 #[must_use]
-pub fn is_supported_property(property: &str) -> bool {
+fn is_supported_property(property: &str) -> bool {
     matches!(
         normalize_prop(property).as_str(),
         "display"
@@ -373,22 +381,39 @@ fn parse_decls(body: &str) -> (Vec<GpuiDecl>, Vec<CssIssue>) {
 }
 
 /// Best-effort: keep the rightmost simple class/tag so nested panel SCSS still paints.
+/// Nested text targets (`:where`, headings, `p`, `.header`) stay on the parent class so
+/// projected slot content inherits (GPUI has no real descendant CSS).
 fn parse_selector_lenient(selector: &str) -> Result<(GpuiTarget, GpuiPseudo), CssIssue> {
     if let Ok(parsed) = parse_selector(selector) {
         return Ok(parsed);
     }
     let first_group = selector.split(',').next().unwrap_or(selector).trim();
-    let last = first_group
+    let parts: Vec<&str> = first_group
         .split([' ', '>'])
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .next_back()
-        .unwrap_or(first_group);
+        .collect();
+    let last = parts.last().copied().unwrap_or(first_group);
+    if parts.len() >= 2 && is_slot_text_target(last) {
+        for parent in parts.iter().rev().skip(1) {
+            if parent.starts_with('.')
+                && let Ok(parsed) = parse_selector(parent)
+            {
+                return Ok(parsed);
+            }
+        }
+    }
     if let Some(typed) = parse_input_type_selector(last) {
         return Ok(typed);
     }
     let stripped = strip_attr_selectors(last);
     parse_selector(&stripped)
+}
+
+fn is_slot_text_target(part: &str) -> bool {
+    part.starts_with(":where")
+        || part == ".header"
+        || matches!(part, "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "span")
 }
 
 /// `input[type="text"]` / `input[type=checkbox]` → [`GpuiTarget::InputType`].
@@ -429,7 +454,9 @@ fn strip_attr_selectors(selector: &str) -> String {
 /// `.subject:has(.child)` (class subject + class argument only).
 fn parse_has_selector(selector: &str) -> Option<Result<(GpuiTarget, GpuiPseudo), CssIssue>> {
     let has_at = selector.find(":has(")?;
-    if selector.contains(',') || selector[..has_at].contains(' ') || selector[..has_at].contains('>')
+    if selector.contains(',')
+        || selector[..has_at].contains(' ')
+        || selector[..has_at].contains('>')
     {
         return None;
     }
@@ -454,9 +481,7 @@ fn parse_has_selector(selector: &str) -> Option<Result<(GpuiTarget, GpuiPseudo),
     }
     let child_class = inner.strip_prefix('.')?;
     if child_class.is_empty()
-        || child_class.contains(|c: char| {
-            !(c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        })
+        || child_class.contains(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
     {
         return Some(Err(CssIssue::error(
             "RANG323",
@@ -572,6 +597,20 @@ fn next_rule(css: &str) -> Option<(&str, &str, &str)> {
     None
 }
 
+/// Drop `@layer a, b, c;` preludes so the next `{` opens a real rule or `@layer` block.
+fn strip_layer_imports(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    for line in css.lines() {
+        let t = line.trim();
+        if t.starts_with("@layer") && t.ends_with(';') && !t.contains('{') {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 fn strip_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut chars = css.chars().peekable();
@@ -594,6 +633,27 @@ fn strip_comments(css: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unwraps_layer_blocks_for_demo_shell() {
+        let sheet = parse_flat_css_to_gpui_with(
+            r"
+            @layer base, components;
+            @layer base {
+              .demo__panel { background: #1e222d; padding: 1rem; }
+            }
+            ",
+            true,
+        );
+        let panel = sheet.decls_for("div", &["demo__panel"], false);
+        assert!(
+            panel
+                .iter()
+                .any(|d| d.property == "background-color" || d.property == "background"),
+            "{panel:?}"
+        );
+        assert!(panel.iter().any(|d| d.property == "padding"), "{panel:?}");
+    }
 
     #[test]
     fn compiles_host_and_button_rules() {
@@ -746,9 +806,33 @@ mod tests {
     }
 
     #[test]
+    fn best_effort_slot_text_styles_land_on_parent_class() {
+        let sheet = compile_scss_to_gpui_best_effort(
+            r"
+            .named-slots__header {
+              :where(h1, .header) {
+                font-size: 0.95rem;
+                font-weight: 600;
+                color: var(--app-section-header-text);
+              }
+            }
+            ",
+        );
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let header = sheet.decls_for("header", &["named-slots__header"], false);
+        assert!(
+            header
+                .iter()
+                .any(|d| d.property == "color" && d.value == "#e8e8e8"),
+            "slot header styles must attach to parent class: {header:?}"
+        );
+    }
+
+    #[test]
     fn substitute_app_css_vars_handles_fallback() {
-        let out =
-            substitute_app_css_vars("color: var(--app-text, #111); border: 1px solid var(--app-border);");
+        let out = substitute_app_css_vars(
+            "color: var(--app-text, #111); border: 1px solid var(--app-border);",
+        );
         assert!(out.contains("#d1d4dc"), "{out}");
         assert!(out.contains("#434651"), "{out}");
         assert!(!out.contains("var("), "{out}");
@@ -765,7 +849,8 @@ mod tests {
         assert!(sheet.ok(), "{:?}", sheet.issues);
         let text = sheet.decls_for_element("input", &[], false, Some("text"));
         assert!(
-            text.iter().any(|d| d.property == "width" && d.value == "100%"),
+            text.iter()
+                .any(|d| d.property == "width" && d.value == "100%"),
             "{text:?}"
         );
         let check = sheet.decls_for_element("input", &[], false, Some("checkbox"));
@@ -803,6 +888,10 @@ mod tests {
             "{:?}",
             rules[0].1
         );
-        assert!(sheet.decls_for("div", &["color-field"], false).is_empty());
+        assert_eq!(
+            sheet.decls_for("div", &["color-field"], false).len(),
+            0,
+            "subject without :has must stay unstyled"
+        );
     }
 }

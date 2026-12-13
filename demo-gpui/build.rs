@@ -29,6 +29,172 @@ fn main() {
     for (dir, fn_name) in panels {
         compile_panel(&components, &out_dir, dir, fn_name);
     }
+
+    emit_shell_styles(&manifest, &out_dir);
+}
+
+/// Fluent GPUI starters for app shell chrome from shared `demo-leptos/style/main.css`.
+fn emit_shell_styles(manifest: &Path, out_dir: &Path) {
+    use rangular::aot::gpui_style_emit::{style_chain_for_element, style_chain_from_decls};
+    use rangular::aot::tokens_to_rust_source;
+    use rangular::css::{GpuiDecl, GpuiPseudo, GpuiTarget, compile_scss_to_gpui_best_effort};
+
+    let css_path = manifest.join("../demo-leptos/style/main.css");
+    let css = std::fs::read_to_string(&css_path).unwrap_or_else(|err| {
+        panic!("read {}: {err}", css_path.display());
+    });
+    println!("cargo:rerun-if-changed={}", css_path.display());
+
+    let sheet = compile_scss_to_gpui_best_effort(&css);
+
+    struct Spec {
+        rust_fn: &'static str,
+        tag: &'static str,
+        classes: &'static [&'static str],
+        div_root: bool,
+    }
+
+    let specs = [
+        Spec {
+            rust_fn: "demo_main",
+            tag: "main",
+            classes: &["demo"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_hero",
+            tag: "div",
+            classes: &["demo__hero"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_hero_copy",
+            tag: "div",
+            classes: &["demo__hero-copy"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_title",
+            tag: "h1",
+            classes: &["demo__title"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_title_logo",
+            tag: "img",
+            classes: &["demo__title-logo"],
+            div_root: false,
+        },
+        Spec {
+            rust_fn: "demo_subtitle",
+            tag: "p",
+            classes: &["demo__subtitle"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_hero_seed_bar",
+            tag: "section",
+            classes: &["seed-bar"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_nav",
+            tag: "nav",
+            classes: &["demo__nav"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_nav_link",
+            tag: "a",
+            classes: &["demo__nav-link"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_panel",
+            tag: "section",
+            classes: &["demo__panel"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_panel_title",
+            tag: "h2",
+            classes: &["demo__panel-title"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_panel_head",
+            tag: "div",
+            classes: &["demo__panel-head"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_panel_mark",
+            tag: "img",
+            classes: &["demo__panel-mark"],
+            div_root: false,
+        },
+        Spec {
+            rust_fn: "demo_decor",
+            tag: "div",
+            classes: &["demo-decor"],
+            div_root: true,
+        },
+        Spec {
+            rust_fn: "demo_decor_crab",
+            tag: "div",
+            classes: &["demo-decor__crab"],
+            div_root: true,
+        },
+    ];
+
+    let mut out = String::from(
+        "// @generated from demo-leptos/style/main.css — do not edit.\n\
+         use gpui::div;\n\n",
+    );
+
+    for spec in specs {
+        let tokens = style_chain_for_element(
+            Some(&sheet),
+            spec.tag,
+            spec.classes,
+            false,
+            None,
+        );
+        let chain = tokens_to_rust_source(&tokens);
+        if spec.div_root {
+            out.push_str(&format!(
+                "#[must_use]\npub fn {}() -> gpui::Div {{\n    div(){chain}\n}}\n\n",
+                spec.rust_fn
+            ));
+        } else {
+            out.push_str(&format!(
+                "#[must_use]\npub fn {}<I: gpui::Styled>(base: I) -> I {{\n    base{chain}\n}}\n\n",
+                spec.rust_fn
+            ));
+        }
+    }
+
+    let hover_decls: Vec<&GpuiDecl> = sheet
+        .rules
+        .iter()
+        .filter(|rule| rule.pseudo == GpuiPseudo::Hover)
+        .filter(|rule| {
+            matches!(
+                &rule.target,
+                GpuiTarget::Class(c) if c.as_str() == "demo__nav-link"
+            )
+        })
+        .flat_map(|rule| rule.decls.iter())
+        .collect();
+    let hover_chain = tokens_to_rust_source(&style_chain_from_decls(&hover_decls));
+    out.push_str(&format!(
+        "#[must_use]\npub fn demo_nav_link_active<I: gpui::Styled>(base: I) -> I {{\n    base{hover_chain}\n}}\n\n"
+    ));
+
+    let rs_path = out_dir.join("shell_styles.rs");
+    std::fs::write(&rs_path, out).unwrap_or_else(|err| {
+        panic!("write {}: {err}", rs_path.display());
+    });
 }
 
 fn compile_panel(components: &Path, out_dir: &Path, dir: &str, fn_name: &str) {
@@ -56,12 +222,8 @@ fn compile_panel(components: &Path, out_dir: &Path, dir: &str, fn_name: &str) {
         );
     }
 
-    let aot = rangular::aot::compile_named_gpui_with_styles(
-        &html,
-        &source,
-        fn_name,
-        sheet.as_ref(),
-    );
+    let aot =
+        rangular::aot::compile_named_gpui_with_styles(&html, &source, fn_name, sheet.as_ref());
     assert!(aot.ok(), "{dir}.html: {:?}", aot.issues);
     let rs_path = out_dir.join(format!("{fn_name}.rs"));
     std::fs::write(&rs_path, &aot.code).unwrap_or_else(|err| {

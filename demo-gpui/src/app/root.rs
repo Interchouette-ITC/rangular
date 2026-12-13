@@ -5,15 +5,16 @@ use std::rc::Rc;
 
 use gpui::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui::{
-    actions, div, point, prelude::*, px, rgb, size, App, Bounds, Context, Entity, FocusHandle,
-    Focusable, Hsla, IntoElement, KeyBinding, Point, Pixels, Render, Rgba, ScrollHandle, Window,
-    WindowBounds, WindowOptions,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, Pixels, Point,
+    Render, ScrollHandle, Window, WindowBounds, WindowOptions, actions, div, point, prelude::*, px,
+    rgb, size,
 };
 use rangular::aot::GpuiHost;
 use rangular::host::Host;
 
 actions!(rangular_demo, [ToggleMute]);
 
+use crate::assets::{WINDOW_RESTORE_H, WINDOW_RESTORE_W};
 use crate::components::asset_icon::AssetIconHost;
 use crate::components::chrome_header::ChromeHeaderHost;
 use crate::components::color_field::ColorFieldHost;
@@ -42,6 +43,10 @@ pub struct DemoRoot {
     pub(super) chrome_header: GpuiHost<ChromeHeaderHost>,
     pub(super) color_field: GpuiHost<ColorFieldHost>,
     pub(super) color_picker: Entity<ColorPickerState>,
+    /// Host asked to open the kit picker; stays true until the kit reports open once.
+    pub(super) color_picker_armed: bool,
+    /// Kit was open during this session (so a later close is an outside dismiss).
+    pub(super) color_picker_was_open: bool,
     pub(super) asset_icon: GpuiHost<AssetIconHost>,
     pub(super) layout_shell: GpuiHost<LayoutShellHost>,
     pub(super) named_slots_host: GpuiHost<EmptyHost>,
@@ -80,20 +85,25 @@ impl DemoRoot {
         let initial_hex = accent.borrow().clone();
         let color_picker = cx.new(|cx| {
             let mut state = ColorPickerState::new(window, cx);
-            state.set_value(hex_to_hsla(&initial_hex), window, cx);
+            state.set_value(theme::hex_to_hsla(&initial_hex), window, cx);
             state
         });
-        cx.subscribe(&color_picker, |this, picker, event: &ColorPickerEvent, cx| {
-            if let ColorPickerEvent::Change(Some(color)) = event {
-                let hex = hsla_to_hex(*color);
-                this.color_field.with_host_mut(|h| {
-                    h.apply_color_pub(&hex);
-                    h.picker_open = false;
-                });
-                cx.notify();
-            }
-            let _ = picker;
-        })
+        cx.subscribe(
+            &color_picker,
+            |this, picker, event: &ColorPickerEvent, cx| {
+                if let ColorPickerEvent::Change(Some(color)) = event {
+                    let hex = theme::hsla_to_hex(*color);
+                    this.color_field.with_host_mut(|h| {
+                        h.apply_color_pub(&hex);
+                        h.picker_open = false;
+                    });
+                    this.color_picker_armed = false;
+                    this.color_picker_was_open = false;
+                    cx.notify();
+                }
+                let _ = picker;
+            },
+        )
         .detach();
         let asset_icon = GpuiHost::new(AssetIconHost::new(Rc::clone(&accent)));
         let layout_shell = GpuiHost::new(LayoutShellHost::new());
@@ -136,6 +146,8 @@ impl DemoRoot {
             chrome_header,
             color_field,
             color_picker,
+            color_picker_armed: false,
+            color_picker_was_open: false,
             asset_icon,
             layout_shell,
             named_slots_host,
@@ -173,9 +185,7 @@ impl DemoRoot {
         } else {
             "nav".into()
         };
-        if !from_hover
-            && let Some(ix) = nav::panel_index(panel_id)
-        {
+        if !from_hover && let Some(ix) = nav::panel_index(panel_id) {
             // Hash-anchor parity (leptos/tauri): pin the panel to the top of the
             // scroll viewport. `scroll_to_item` only ensures visibility and can
             // leave the target at the bottom.
@@ -249,6 +259,32 @@ impl DemoRoot {
             }
         }
     }
+
+    /// Leptos color-field: document click outside the panel closes the swatch palette.
+    pub(super) fn dismiss_color_palette_if_outside(&mut self, pos: Point<Pixels>) -> bool {
+        let palette_open = self.color_field.with_host_mut(|h| h.palette_is_open());
+        if !palette_open {
+            return false;
+        }
+        let Some(ix) = nav::panel_index("color-field") else {
+            return false;
+        };
+        let Some(child) = self.panels_scroll.bounds_for_item(ix + 1) else {
+            return false;
+        };
+        let offset = self.panels_scroll.offset();
+        let painted = Bounds {
+            origin: point(child.origin.x + offset.x, child.origin.y + offset.y),
+            size: child.size,
+        };
+        if painted.contains(&pos) {
+            return false;
+        }
+        self.color_field.with_host_mut(|h| h.dismiss_overlays());
+        self.color_picker_armed = false;
+        self.color_picker_was_open = false;
+        true
+    }
 }
 
 impl Focusable for DemoRoot {
@@ -288,7 +324,9 @@ impl Render for DemoRoot {
             // Separate absolute layers so the rail does not own a full-height hitbox
             // that blocks panel clicks (leptos uses pointer-events: none on the aside).
             .child(self.showcase_toggle(cx))
-            .when(expanded, |root| root.child(self.showcase_panel(cx, code_text)))
+            .when(expanded, |root| {
+                root.child(self.showcase_panel(cx, code_text))
+            })
             .child(super::hover_probe::HoverProbe::new(entity))
     }
 }
@@ -300,7 +338,8 @@ pub fn run() {
             gpui::init(cx);
             cx.bind_keys([KeyBinding::new("m", ToggleMute, None)]);
             // Restore size for un-maximize; Linux still needs EWMH maximize (see window_x11).
-            let restore = Bounds::centered(None, size(px(1280.), px(860.)), cx);
+            let restore =
+                Bounds::centered(None, size(px(WINDOW_RESTORE_W), px(WINDOW_RESTORE_H)), cx);
             gpui::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Maximized(restore)),
@@ -324,21 +363,4 @@ pub fn run() {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
-}
-
-fn hex_to_hsla(hex: &str) -> Hsla {
-    let rgb = rangular::aot::hex_to_gpui_rgb(hex);
-    Rgba {
-        r: ((rgb >> 16) & 0xff) as f32 / 255.,
-        g: ((rgb >> 8) & 0xff) as f32 / 255.,
-        b: (rgb & 0xff) as f32 / 255.,
-        a: 1.,
-    }
-    .into()
-}
-
-fn hsla_to_hex(color: Hsla) -> String {
-    let rgba = Rgba::from(color);
-    let ch = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", ch(rgba.r), ch(rgba.g), ch(rgba.b))
 }

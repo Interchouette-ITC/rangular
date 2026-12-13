@@ -11,6 +11,7 @@ mod demo_pipes;
 mod demo_seed;
 mod nav;
 mod showcase;
+mod shell_styles;
 mod theme;
 
 #[cfg(target_os = "linux")]

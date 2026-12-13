@@ -38,11 +38,13 @@ impl HeadComponentAdapter {
     }
 }
 
+/// Compiles a template into a Leptos view function named `fn_name`.
 #[must_use]
 pub fn compile(source: &str, fn_name: &str) -> EmitResult {
     compile_named(source, "<template>", fn_name)
 }
 
+/// Compiles a template from `file` into a Leptos view function named `fn_name`.
 #[must_use]
 pub fn compile_named(source: &str, file: &str, fn_name: &str) -> EmitResult {
     compile_named_with_backend(source, file, fn_name, Backend::Leptos)
@@ -209,11 +211,13 @@ fn compile_named_with_options(
     EmitResult { code, issues }
 }
 
+/// Compiles a template into Leptos view tokens named `fn_name`.
 #[must_use]
 pub fn compile_tokens(source: &str, fn_name: &str) -> EmitTokens {
     compile_tokens_named(source, "<template>", fn_name)
 }
 
+/// Compiles a template from `file` into Leptos view tokens named `fn_name`.
 #[must_use]
 pub fn compile_tokens_named(source: &str, file: &str, fn_name: &str) -> EmitTokens {
     compile_tokens_named_with_mode(source, file, fn_name, false)

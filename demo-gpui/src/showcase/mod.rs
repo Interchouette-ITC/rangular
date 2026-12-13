@@ -3,5 +3,5 @@
 mod sources;
 
 pub use sources::{
-    default_file_index, file_extension, file_stem, source_for, ShowcaseFile, ShowcaseLang,
+    ShowcaseFile, ShowcaseLang, default_file_index, file_extension, file_stem, source_for,
 };

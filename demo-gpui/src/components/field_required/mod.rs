@@ -45,9 +45,7 @@ impl Host for FieldRequiredHost {
             "name" => Some(Value::Str(self.name.clone())),
             "nameDirty" => Some(Value::Bool(self.name_dirty)),
             "nameInvalid" => Some(Value::Bool(required(&self.name).is_some())),
-            "nameError" => Some(Value::Str(
-                required(&self.name).unwrap_or("").to_owned(),
-            )),
+            "nameError" => Some(Value::Str(required(&self.name).unwrap_or("").to_owned())),
             _ => None,
         }
     }

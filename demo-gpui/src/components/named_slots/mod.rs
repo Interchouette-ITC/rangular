@@ -46,23 +46,14 @@ impl Default for NamedSlotsState {
     }
 }
 
-pub fn named_slots_panel(
-    host: &GpuiHost<EmptyHost>,
-    state: &NamedSlotsState,
-) -> impl IntoElement {
+pub fn named_slots_panel(host: &GpuiHost<EmptyHost>, state: &NamedSlotsState) -> impl IntoElement {
     let header_text = state.header.clone();
     let body_text = state.body.clone();
+    // Match leptos projections: `<h1 class="header">` / `<p>` (styles land on
+    // `.named-slots__header` / `.named-slots__body` via GPUI SCSS flatten).
     named_slots_view(
         host,
-        move || {
-            gpui::div()
-                .child(header_text.clone())
-                .into_any_element()
-        },
-        move || {
-            gpui::div()
-                .child(body_text.clone())
-                .into_any_element()
-        },
+        move || gpui::div().child(header_text.clone()).into_any_element(),
+        move || gpui::div().child(body_text.clone()).into_any_element(),
     )
 }

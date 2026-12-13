@@ -7,7 +7,7 @@ mod error;
 mod expr_quote;
 mod glue;
 mod glue_gpui;
-mod gpui_style_emit;
+pub mod gpui_style_emit;
 mod lower;
 mod print;
 
