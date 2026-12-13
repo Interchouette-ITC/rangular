@@ -1,3 +1,47 @@
 :host {
   display: block;
 }
+
+.field-validators {
+  width: 100%;
+}
+
+.field-validators__row {
+  display: grid;
+  grid-template-columns: auto minmax(6rem, 10rem) minmax(0, 1fr);
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  margin-top: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.field-validators__label {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--app-text-muted, #787b86);
+  white-space: nowrap;
+}
+
+.field-validators input[type="text"] {
+  width: 100%;
+  min-width: 0;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--app-border, #434651);
+  border-radius: 0.25rem;
+  background: var(--app-surface-elevated, #2a2e39);
+  color: var(--app-text, #d1d4dc);
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+.field-validators .error {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #ef5350;
+  font-size: 0.875rem;
+}

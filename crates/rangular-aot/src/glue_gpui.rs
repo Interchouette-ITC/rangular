@@ -1,11 +1,34 @@
 //! GPUI host handle for AOT-generated native views.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use rangular_expr::{Expr, Host, PipeRegistry, Value, eval_with_pipes};
 use rangular_host::{EventPayload, LoopScope, for_implicit_value};
+
+/// Parse `#rgb` / `#rrggbb` into a `gpui::rgb` payload (`0x00RRGGBB`). Falls back to gray.
+#[must_use]
+pub fn hex_to_gpui_rgb(raw: &str) -> u32 {
+    let hex = raw.trim().trim_start_matches('#');
+    let rgb = match hex.len() {
+        3 => {
+            let mut out = 0u32;
+            for c in hex.chars() {
+                let Some(n) = c.to_digit(16) else {
+                    return 0x0044_4444;
+                };
+                out = (out << 8) | (n * 17);
+            }
+            out
+        }
+        6 => u32::from_str_radix(hex, 16).unwrap_or(0x0044_4444),
+        _ => 0x0044_4444,
+    };
+    rgb & 0x00ff_ffff
+}
 
 /// Host handle for AOT-generated GPUI views.
 ///
@@ -18,6 +41,10 @@ pub struct GpuiHost<H: Host> {
     event: Rc<RefCell<Value>>,
     /// GPUI entity to `cx.notify` after mutations (set from the view constructor).
     entity_id: Rc<Cell<Option<u64>>>,
+    /// Control id that owns a pending replace-all (click / Ctrl+A).
+    text_replace_owner: Rc<RefCell<Option<String>>>,
+    /// Last `src` seen per img key for simulated `(load)` / `(error)`.
+    img_lifecycle_src: Rc<RefCell<HashMap<String, String>>>,
 }
 
 impl<H: Host> Clone for GpuiHost<H> {
@@ -27,6 +54,8 @@ impl<H: Host> Clone for GpuiHost<H> {
             pipes: Arc::clone(&self.pipes),
             event: Rc::clone(&self.event),
             entity_id: Rc::clone(&self.entity_id),
+            text_replace_owner: Rc::clone(&self.text_replace_owner),
+            img_lifecycle_src: Rc::clone(&self.img_lifecycle_src),
         }
     }
 }
@@ -46,6 +75,8 @@ impl<H: Host> GpuiHost<H> {
             pipes,
             event: Rc::new(RefCell::new(Value::Unit)),
             entity_id: Rc::new(Cell::new(None)),
+            text_replace_owner: Rc::new(RefCell::new(None)),
+            img_lifecycle_src: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
@@ -58,6 +89,66 @@ impl<H: Host> GpuiHost<H> {
     #[must_use]
     pub fn bound_entity_id(&self) -> Option<u64> {
         self.entity_id.get()
+    }
+
+    /// Mark one live control so its next key edit replaces the whole value.
+    pub fn mark_text_replace(&self, control_id: &str) {
+        *self.text_replace_owner.borrow_mut() = Some(control_id.to_owned());
+    }
+
+    /// Consume replace-all when `control_id` still owns the pending mark.
+    #[must_use]
+    pub fn take_text_replace(&self, control_id: &str) -> bool {
+        let mut owner = self.text_replace_owner.borrow_mut();
+        match owner.as_deref() {
+            Some(id) if id == control_id => {
+                *owner = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Drop a pending replace-all when `control_id` still owns it (focus lost).
+    pub fn clear_text_replace(&self, control_id: &str) {
+        let mut owner = self.text_replace_owner.borrow_mut();
+        if owner.as_deref() == Some(control_id) {
+            *owner = None;
+        }
+    }
+
+    /// Simulate DOM `(load)` / `(error)` when an `<img [src]>` changes.
+    ///
+    /// GPUI has no media load callbacks; resolve filesystem / http(s) `src` and
+    /// fire the matching handler once per `(key, src)` pair. Classification uses
+    /// the trimmed source so it matches the path/URL the renderer should open.
+    pub fn emit_img_lifecycle_scoped(
+        &self,
+        key: &str,
+        src: &str,
+        load: Option<(&str, &Expr)>,
+        error: Option<(&str, &Expr)>,
+        loop_scope: LoopScope<'_>,
+    ) {
+        let src = src.trim();
+        {
+            let mut last = self.img_lifecycle_src.borrow_mut();
+            if last.get(key).map(String::as_str) == Some(src) {
+                return;
+            }
+            last.insert(key.to_owned(), src.to_owned());
+        }
+        // http(s) cannot be verified without a decode callback; do not fake load/error.
+        if src.starts_with("http://") || src.starts_with("https://") {
+            return;
+        }
+        if img_src_resolves(src) {
+            if let Some((name, expr)) = load {
+                self.emit_native_event_call_scoped(name, expr, "load", String::new(), loop_scope);
+            }
+        } else if let Some((name, expr)) = error {
+            self.emit_native_event_call_scoped(name, expr, "error", String::new(), loop_scope);
+        }
     }
 
     /// Evaluates `expr` and returns whether the value is truthy.
@@ -270,6 +361,17 @@ fn call_args_scoped<H: Host>(
     }
 }
 
+fn img_src_resolves(src: &str) -> bool {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return true;
+    }
+    Path::new(trimmed).is_file()
+}
+
 fn value_display(value: &Value) -> String {
     match value {
         Value::Str(s) => s.clone(),
@@ -332,13 +434,114 @@ mod tests {
 
         fn call(&mut self, name: &str, _args: &[Value]) -> Result<Value, HostError> {
             match name {
-                "onClick" => {
+                "onClick" | "onLoad" | "onError" => {
                     self.visible = !self.visible;
                     Ok(Value::Unit)
                 }
                 _ => Err(HostError::UnknownMember(name.into())),
             }
         }
+    }
+
+    #[test]
+    fn hex_rgb_replace_and_img_lifecycle() {
+        assert_eq!(hex_to_gpui_rgb("#abc"), 0x00aa_bbcc);
+        assert_eq!(hex_to_gpui_rgb("112233"), 0x0011_2233);
+        assert_eq!(hex_to_gpui_rgb("#ggg"), 0x0044_4444);
+        assert_eq!(hex_to_gpui_rgb("#zzzzzz"), 0x0044_4444);
+        assert_eq!(hex_to_gpui_rgb("not-hex"), 0x0044_4444);
+        assert_eq!(hex_to_gpui_rgb("#12"), 0x0044_4444);
+        assert!(!img_src_resolves(""));
+        assert!(img_src_resolves("https://example.test/x.png"));
+        assert!(img_src_resolves("http://example.test/x.png"));
+        assert!(!img_src_resolves("/no/such/file.png"));
+
+        let host = GpuiHost::new(Probe::default());
+        host.mark_text_replace("field-a");
+        assert!(!host.take_text_replace("field-b"));
+        assert!(host.take_text_replace("field-a"));
+        assert!(!host.take_text_replace("field-a"));
+        host.mark_text_replace("field-a");
+        host.mark_text_replace("field-b");
+        assert!(!host.take_text_replace("field-a"));
+        assert!(host.take_text_replace("field-b"));
+        host.mark_text_replace("field-a");
+        host.clear_text_replace("field-b");
+        assert!(host.take_text_replace("field-a"));
+        host.mark_text_replace("field-a");
+        host.clear_text_replace("field-a");
+        assert!(!host.take_text_replace("field-a"));
+
+        let load = Expr::Call {
+            callee: Box::new(Expr::Ident("onLoad".into())),
+            args: Vec::new(),
+        };
+        let error = Expr::Call {
+            callee: Box::new(Expr::Ident("onError".into())),
+            args: Vec::new(),
+        };
+        // http(s): recorded, but no fake load/error.
+        host.emit_img_lifecycle_scoped(
+            "k",
+            "https://example.test/ok.png",
+            Some(("onLoad", &load)),
+            Some(("onError", &error)),
+            LoopScope::NONE,
+        );
+        assert!(!host.eval_bool(&Expr::Ident("visible".into())));
+        host.emit_img_lifecycle_scoped(
+            "k",
+            "https://example.test/ok.png",
+            Some(("onLoad", &load)),
+            None,
+            LoopScope::NONE,
+        );
+        host.emit_img_lifecycle_scoped(
+            "k2",
+            "/missing.png",
+            None,
+            Some(("onError", &error)),
+            LoopScope::NONE,
+        );
+        assert!(host.eval_bool(&Expr::Ident("visible".into())));
+        host.emit_img_lifecycle_scoped(
+            "k3",
+            "https://example.test/x.png",
+            None,
+            None,
+            LoopScope::NONE,
+        );
+        host.emit_img_lifecycle_scoped("k4", "/missing.png", None, None, LoopScope::NONE);
+        let tmp = std::env::temp_dir().join("rangular-img-lifecycle-ok.png");
+        std::fs::write(&tmp, b"x").expect("temp img");
+        let path = tmp.to_str().expect("utf8 path");
+        // Resolves with no load handler: records src, does not emit.
+        host.emit_img_lifecycle_scoped(
+            "k5-none",
+            path,
+            None,
+            Some(("onError", &error)),
+            LoopScope::NONE,
+        );
+        let before = host.eval_bool(&Expr::Ident("visible".into()));
+        host.emit_img_lifecycle_scoped("k5", path, Some(("onLoad", &load)), None, LoopScope::NONE);
+        assert_ne!(host.eval_bool(&Expr::Ident("visible".into())), before);
+        // Whitespace around a real path must classify the same as the trimmed path.
+        let padded = format!("  {path}  ");
+        let before_pad = host.eval_bool(&Expr::Ident("visible".into()));
+        host.emit_img_lifecycle_scoped(
+            "k5-pad",
+            &padded,
+            Some(("onLoad", &load)),
+            None,
+            LoopScope::NONE,
+        );
+        assert_ne!(host.eval_bool(&Expr::Ident("visible".into())), before_pad);
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(
+            call_args_scoped(&host, &Expr::Ident("not-a-call".into()), LoopScope::NONE).len(),
+            0
+        );
     }
 
     #[test]

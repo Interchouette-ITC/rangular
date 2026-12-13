@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GPUI AOT backend (`Backend::Gpui`, `GpuiHost`, SCSS → style-builder bridge)
   alongside the default Leptos path; `demo-gpui` and CI `demo-gpui` job.
   See [`GPUI.md`](GPUI.md).
+- Expanded GPUI author documentation: [`GPUI.md`](GPUI.md) (full app guide),
+  [`GPUI-SCSS.md`](GPUI-SCSS.md) (style catalog), README GPUI quick start.
 
 ### Fixed
 

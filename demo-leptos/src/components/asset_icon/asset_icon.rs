@@ -15,6 +15,7 @@ pub fn AssetIconPanel(accent: RwSignal<String>) -> impl IntoView {
                 letter: RwSignal::new(String::from(CRAB)),
                 letter_fallback: RwSignal::new(true),
                 size: RwSignal::new(String::from("md")),
+                accent,
                 fallback_letter: CRAB,
             }))}
         </div>
@@ -26,6 +27,7 @@ struct AssetIconHost {
     letter: RwSignal<String>,
     letter_fallback: RwSignal<bool>,
     size: RwSignal<String>,
+    accent: RwSignal<String>,
     fallback_letter: &'static str,
 }
 
@@ -36,6 +38,7 @@ impl Host for AssetIconHost {
             "letter" => Some(Value::Str(self.letter.get())),
             "letterFallback" => Some(Value::Bool(self.letter_fallback.get())),
             "size" => Some(Value::Str(self.size.get())),
+            "accent" => Some(Value::Str(self.accent.get())),
             _ => None,
         }
     }
