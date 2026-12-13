@@ -109,10 +109,19 @@ impl<H: Host> GpuiHost<H> {
         }
     }
 
+    /// Drop a pending replace-all when `control_id` still owns it (focus lost).
+    pub fn clear_text_replace(&self, control_id: &str) {
+        let mut owner = self.text_replace_owner.borrow_mut();
+        if owner.as_deref() == Some(control_id) {
+            *owner = None;
+        }
+    }
+
     /// Simulate DOM `(load)` / `(error)` when an `<img [src]>` changes.
     ///
     /// GPUI has no media load callbacks; resolve filesystem / http(s) `src` and
-    /// fire the matching handler once per `(key, src)` pair.
+    /// fire the matching handler once per `(key, src)` pair. Classification uses
+    /// the trimmed source so it matches the path/URL the renderer should open.
     pub fn emit_img_lifecycle_scoped(
         &self,
         key: &str,
@@ -121,6 +130,7 @@ impl<H: Host> GpuiHost<H> {
         error: Option<(&str, &Expr)>,
         loop_scope: LoopScope<'_>,
     ) {
+        let src = src.trim();
         {
             let mut last = self.img_lifecycle_src.borrow_mut();
             if last.get(key).map(String::as_str) == Some(src) {
@@ -129,8 +139,7 @@ impl<H: Host> GpuiHost<H> {
             last.insert(key.to_owned(), src.to_owned());
         }
         // http(s) cannot be verified without a decode callback; do not fake load/error.
-        let trimmed = src.trim();
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        if src.starts_with("http://") || src.starts_with("https://") {
             return;
         }
         if img_src_resolves(src) {
@@ -456,6 +465,12 @@ mod tests {
         host.mark_text_replace("field-b");
         assert!(!host.take_text_replace("field-a"));
         assert!(host.take_text_replace("field-b"));
+        host.mark_text_replace("field-a");
+        host.clear_text_replace("field-b");
+        assert!(host.take_text_replace("field-a"));
+        host.mark_text_replace("field-a");
+        host.clear_text_replace("field-a");
+        assert!(!host.take_text_replace("field-a"));
 
         let load = Expr::Call {
             callee: Box::new(Expr::Ident("onLoad".into())),
@@ -511,6 +526,17 @@ mod tests {
         let before = host.eval_bool(&Expr::Ident("visible".into()));
         host.emit_img_lifecycle_scoped("k5", path, Some(("onLoad", &load)), None, LoopScope::NONE);
         assert_ne!(host.eval_bool(&Expr::Ident("visible".into())), before);
+        // Whitespace around a real path must classify the same as the trimmed path.
+        let padded = format!("  {path}  ");
+        let before_pad = host.eval_bool(&Expr::Ident("visible".into()));
+        host.emit_img_lifecycle_scoped(
+            "k5-pad",
+            &padded,
+            Some(("onLoad", &load)),
+            None,
+            LoopScope::NONE,
+        );
+        assert_ne!(host.eval_bool(&Expr::Ident("visible".into())), before_pad);
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(
             call_args_scoped(&host, &Expr::Ident("not-a-call".into()), LoopScope::NONE).len(),

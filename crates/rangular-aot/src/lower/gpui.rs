@@ -659,7 +659,8 @@ fn img_element_chain(
         );
         quote! {
             {
-                let __rangular_img_src = #src_eval;
+                // Trim once so lifecycle classification and `gpui::img` agree.
+                let __rangular_img_src = #src_eval.trim().to_owned();
                 let __rangular_img_key = #key_expr;
                 host.emit_img_lifecycle_scoped(
                     __rangular_img_key.as_str(),
@@ -929,7 +930,9 @@ fn text_input_key_handler(
     let handler_capture = capture_hoisted_expr(handler_ex, scope);
     let value_capture = capture_hoisted_expr(value_ex, scope);
     // Two handlers share the loop-owned host: clone for the first, move/clone for the last.
+    // `on_mouse_down_out` also needs a host clone when the key handler moves it.
     let host_mouse = quote! { host.clone() };
+    let host_out = quote! { host.clone() };
     let host_key = capture_host_for_handler(scope);
     let notify = notify_bound(&quote! { __rangular_host_ev });
     quote! {
@@ -940,6 +943,14 @@ fn text_input_key_handler(
                 // Click = select-all: next edit replaces the field (DOM-like).
                 __rangular_host_ev.mark_text_replace(__rangular_control_id.as_str());
                 window.request_virtual_keyboard();
+            }
+        })
+        .on_mouse_down_out({
+            let __rangular_host_ev = #host_out;
+            let __rangular_control_id = #control_id;
+            move |_ev, _window, _cx| {
+                // Approximate blur: drop replace-all when the user clicks away.
+                __rangular_host_ev.clear_text_replace(__rangular_control_id.as_str());
             }
         })
         .on_key_down({
@@ -1266,8 +1277,9 @@ fn collect_attr_bindings(
                 ));
             }
             Attr::Class { name, expr, .. } => {
-                out.prop_tokens
-                    .extend(class_binding_tokens(name, expr, hoist, ctx, loop_scope));
+                out.prop_tokens.extend(class_binding_tokens(
+                    name, expr, hoist, ctx, loop_scope, issues,
+                ));
             }
             Attr::Attribute { name, expr, .. } if name == "data-swatch" => {
                 let ex = hoist.hoist_expr(expr);
@@ -1363,8 +1375,15 @@ fn class_binding_tokens(
     hoist: &mut HoistState,
     ctx: &LowerCtx<'_>,
     loop_scope: &TokenStream,
+    issues: &mut Vec<AotIssue>,
 ) -> TokenStream {
     let ex = hoist.hoist_expr(expr);
+    if let Some(sheet) = ctx.styles
+        && !sheet.lenient
+    {
+        let decls = sheet.decls_for_element("", &[name], false, None);
+        crate::gpui_style_emit::report_unmapped_decls(&decls, issues);
+    }
     let class_style = style_chain_for_reporting(ctx.styles, "", &[name], false);
     if class_style.is_empty() {
         quote! {
@@ -1526,7 +1545,10 @@ fn lower_for_iter(
     let item_name = block.item.as_str();
     let item_ident = format_ident!("{}", item_name);
     let scope = Scope::with_loop_item(item_name);
+    // Continue element-id allocation across sibling `@for` bodies so generated
+    // keys (text-replace, img lifecycle, focus ids) stay unique for the template.
     let mut body_hoist = HoistState::new();
+    body_hoist.next_id = hoist.next_id;
     let body = lower_nodes(
         &block.body,
         issues,
@@ -1536,6 +1558,7 @@ fn lower_for_iter(
         ctx,
         false,
     )?;
+    hoist.next_id = body_hoist.next_id;
     let body_prelude = body_hoist.prelude();
     let proj_clones = if has_projection(&block.body) {
         let mut clones = Vec::new();
@@ -2546,9 +2569,35 @@ mod tests {
             compact.contains("text-replace-")
                 && compact.contains("__rangular_index")
                 && compact.contains("host.clone()")
-                && compact.contains("let__rangular_host_ev=host;"),
+                && compact.contains("let__rangular_host_ev=host;")
+                && compact.contains("clear_text_replace")
+                && compact.contains("on_mouse_down_out"),
             "{}",
             out.code
         );
+
+        let sibling_fors = parse(
+            r#"
+            @for (a of left; track a) { <input [(value)]="a" (input)="onA($event)" /> }
+            @for (b of right; track b) { <input [(value)]="b" (input)="onB($event)" /> }
+            "#,
+            "sibling-fors.html",
+        );
+        let out = emit_gpui(&sibling_fors.template, "sibling_fors_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("\"text-replace-{}-{}\",0usize")
+                && compact.contains("\"text-replace-{}-{}\",2usize"),
+            "sibling @for bodies must not reuse text-replace site ids: {}",
+            out.code
+        );
+
+        let bound_class = compile_scss_to_gpui(".mark { display: contents; }");
+        assert!(bound_class.ok(), "{:?}", bound_class.issues);
+        let parsed = parse(r#"<span [class.mark]="on">x</span>"#, "bound-class.html");
+        let out = emit_gpui_with_styles(&parsed.template, "bound_class_view", Some(&bound_class));
+        assert!(!out.ok());
+        assert!(out.issues.iter().any(|i| i.code == "RANG324"));
     }
 }
