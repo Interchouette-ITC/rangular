@@ -953,5 +953,20 @@ mod tests {
         let _ = parse_selector_lenient(".named-slots__header :where(h1)");
         let _ = is_slot_text_target("h2");
         let _ = is_slot_text_target(".header");
+
+        let layer_issues = parse_flat_css_to_gpui(
+            r"
+            @layer extra {
+              div { filter: blur(1px); }
+            }
+            ",
+        );
+        assert!(!layer_issues.ok());
+        assert!(layer_issues.issues.iter().any(|i| i.code == "RANG322"));
+
+        assert_eq!(find_matching_paren("a(b)c)"), Some(5));
+        let _ = parse_selector_lenient(".outer .a.b p");
+        assert!(parse_has_selector(".:has(.b)").is_none());
+        assert!(parse_has_selector(".ok!:has(.b)").is_none());
     }
 }

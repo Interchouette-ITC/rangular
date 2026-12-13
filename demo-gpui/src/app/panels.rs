@@ -3,14 +3,13 @@
 use std::path::PathBuf;
 
 use gpui::component::color_picker::ColorPicker;
-use gpui::{div, img, prelude::*, px, AnyElement, Context, Hsla, IntoElement};
+use gpui::{AnyElement, Context, Hsla, IntoElement, div, img, prelude::*, px};
 
+use super::DemoRoot;
 use crate::assets::LOGO_PATH;
-use crate::shell_styles;
-use crate::theme;
 use crate::components::asset_icon::asset_icon_view;
 use crate::components::chrome_header::chrome_header_view;
-use crate::components::color_field::{color_field_view, ColorFieldHost};
+use crate::components::color_field::{ColorFieldHost, color_field_view};
 use crate::components::event_payload::event_payload_view;
 use crate::components::field_required::field_required_view;
 use crate::components::field_validators::field_validators_view;
@@ -21,11 +20,12 @@ use crate::components::named_slots::named_slots_panel;
 use crate::components::pipes::pipes_view;
 use crate::components::template_outlet::template_outlet_view;
 use crate::components::two_way::two_way_view;
-use super::DemoRoot;
+use crate::shell_styles;
+use crate::theme;
 
 impl DemoRoot {
-    /// AOT color-field from leptos HTML/SCSS. Kit ColorPicker only when
-    /// `<input type=color>` opens (no always-on ColorSelect chrome).
+    /// AOT color-field from leptos HTML/SCSS. Kit `ColorPicker` only when
+    /// `<input type=color>` opens (no always-on `ColorSelect` chrome).
     fn color_field_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let want = self.color_field.with_host_mut(|h| h.picker_open);
         let kit_open = self.color_picker.read(cx).is_open();

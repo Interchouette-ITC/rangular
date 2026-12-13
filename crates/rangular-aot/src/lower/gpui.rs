@@ -845,15 +845,18 @@ fn click_handler_tokens(
     let ex_capture = capture_hoisted_expr(ex, scope);
     let host_capture = capture_host_for_handler(scope);
     let notify = notify_bound(&quote! { __rangular_host_ev });
-    let value_tokens = if event_name == "click" {
-        quote! {
-            {
-                let __p = _ev.position();
-                format!("{},{}", f32::from(__p.x) as i32, f32::from(__p.y) as i32)
-            }
-        }
+    let (ev_pat, value_tokens) = if event_name == "click" {
+        (
+            quote! { ev },
+            quote! {
+                {
+                    let __p = ev.position();
+                    format!("{:.0},{:.0}", f32::from(__p.x), f32::from(__p.y))
+                }
+            },
+        )
     } else {
-        event_value.clone()
+        (quote! { _ev }, event_value.clone())
     };
     quote! {
         .on_click({
@@ -861,7 +864,7 @@ fn click_handler_tokens(
             let __rangular_ex = #ex_capture;
             #owned_captures
             #disabled_clone
-            move |_ev, _window, cx| {
+            move |#ev_pat, _window, cx| {
                 #disabled_guard
                 let __rangular_event_value = #value_tokens;
                 __rangular_host_ev.emit_native_event_call_scoped(
@@ -943,7 +946,7 @@ fn text_input_key_handler(
                         __rangular_value.clear();
                     } else if let Some(ch) = ks.key_char.as_deref() {
                         if ch.chars().all(|c| !c.is_control()) {
-                            __rangular_value = ch.to_owned();
+                            ch.clone_into(&mut __rangular_value);
                         } else {
                             return;
                         }
@@ -1558,7 +1561,8 @@ fn lower_for_iter(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rangular_css::{compile_scss_to_gpui, compile_scss_to_gpui_best_effort};
+    use quote::quote;
+    use rangular_css::{GpuiStyleSheet, compile_scss_to_gpui, compile_scss_to_gpui_best_effort};
     use rangular_parser::parse;
 
     #[test]
@@ -2205,5 +2209,202 @@ mod tests {
             "{}",
             out.code
         );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn patch_gaps_empty_text_has_search_baselines_and_disabled() {
+        let mut issues = Vec::new();
+        let mut hoist = HoistState::new();
+        let templates = HashMap::new();
+        let ctx = LowerCtx { styles: None };
+        let scope = Scope::root();
+        assert!(
+            lower_node(
+                &Node::Text("  \n".into(), rangular_parser::Span::EMPTY),
+                &mut issues,
+                &scope,
+                &templates,
+                &mut hoist,
+                &ctx,
+                false,
+            )
+            .is_none()
+        );
+
+        let class_expr = Expr::Ident("open".into());
+        let class_leaf = Node::Element(Element {
+            tag: "span".into(),
+            attrs: vec![Attr::Class {
+                name: "mark".into(),
+                expr: class_expr,
+                span: rangular_parser::Span::EMPTY,
+            }],
+            children: vec![],
+            span: rangular_parser::Span::EMPTY,
+            self_closing: false,
+        });
+        let wrapped = Node::Element(Element {
+            tag: "div".into(),
+            attrs: vec![],
+            children: vec![class_leaf.clone()],
+            span: rangular_parser::Span::EMPTY,
+            self_closing: false,
+        });
+        assert!(find_class_binding_expr(std::slice::from_ref(&wrapped), "mark").is_some());
+        assert!(
+            find_class_binding_expr(
+                &[Node::For(ForBlock {
+                    item: "item".into(),
+                    iter: Expr::Ident("items".into()),
+                    track: None,
+                    body: vec![class_leaf.clone()],
+                    span: rangular_parser::Span::EMPTY,
+                })],
+                "mark"
+            )
+            .is_some()
+        );
+        assert!(
+            find_class_binding_expr(
+                &[Node::If(IfBlock {
+                    cond: Expr::Ident("on".into()),
+                    then_branch: vec![Node::Text("x".into(), rangular_parser::Span::EMPTY)],
+                    else_branch: Some(vec![class_leaf.clone()]),
+                    span: rangular_parser::Span::EMPTY,
+                })],
+                "mark"
+            )
+            .is_some()
+        );
+        assert!(
+            find_class_binding_expr(
+                &[Node::NgTemplate(rangular_parser::NgTemplate {
+                    name: "tpl".into(),
+                    body: vec![class_leaf.clone()],
+                    span: rangular_parser::Span::EMPTY,
+                })],
+                "mark"
+            )
+            .is_some()
+        );
+        assert!(
+            find_class_binding_expr(
+                &[
+                    Node::Comment("c".into(), rangular_parser::Span::EMPTY),
+                    Node::Doctype(rangular_parser::Span::EMPTY),
+                    Node::Text("hi".into(), rangular_parser::Span::EMPTY),
+                    Node::Interpolation(Expr::Ident("x".into()), rangular_parser::Span::EMPTY),
+                    Node::Projection(Projection {
+                        select: None,
+                        span: rangular_parser::Span::EMPTY,
+                    }),
+                ],
+                "mark"
+            )
+            .is_none()
+        );
+
+        let mut sheet = GpuiStyleSheet::default();
+        sheet.rules.push(rangular_css::GpuiRule {
+            target: rangular_css::GpuiTarget::Has {
+                subject_class: "host".into(),
+                child_class: "mark".into(),
+            },
+            pseudo: rangular_css::GpuiPseudo::None,
+            decls: vec![],
+        });
+        let host_el = Element {
+            tag: "div".into(),
+            attrs: vec![],
+            children: vec![class_leaf],
+            span: rangular_parser::Span::EMPTY,
+            self_closing: false,
+        };
+        let mut hoist2 = HoistState::new();
+        let styled = apply_has_class_styles(
+            quote! { gpui::div() },
+            &host_el,
+            &LowerCtx {
+                styles: Some(&sheet),
+            },
+            &scope,
+            &mut hoist2,
+            &["host"],
+        );
+        assert!(!styled.is_empty());
+        let skip = apply_has_class_styles(
+            quote! { gpui::div() },
+            &host_el,
+            &LowerCtx { styles: None },
+            &scope,
+            &mut hoist2,
+            &["host"],
+        );
+        assert!(!skip.is_empty());
+
+        let _ = div_tag_baseline("tr", ElementKind::Other, "", &ctx, &[], false);
+        let _ = div_tag_baseline("th", ElementKind::Other, "", &ctx, &[], false);
+        let _ = div_tag_baseline("td", ElementKind::Other, "", &ctx, &[], false);
+
+        let padded = compile_scss_to_gpui("input[type=text] { width: 100%; padding: 4px; }");
+        let ctx_pad = LowerCtx {
+            styles: Some(&padded),
+        };
+        let _ = text_input_baseline(
+            &quote! { gpui::div() },
+            "input",
+            "text",
+            &ctx_pad,
+            &[],
+            false,
+        );
+        let fill_only = compile_scss_to_gpui("input[type=text] { width: 100%; }");
+        let ctx_fill = LowerCtx {
+            styles: Some(&fill_only),
+        };
+        let _ = text_input_baseline(
+            &quote! { gpui::div() },
+            "input",
+            "text",
+            &ctx_fill,
+            &[],
+            false,
+        );
+
+        let table = parse("<table><tr><th>h</th><td>c</td></tr></table>", "table.html");
+        let out = emit_gpui(&table.template, "table_view");
+        assert!(out.ok(), "{:?}", out.issues);
+
+        let disabled_text = parse(
+            r#"<input [value]="name" (input)="onName($event)" [disabled]="busy" />"#,
+            "dis.html",
+        );
+        let out = emit_gpui(&disabled_text.template, "dis_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("eval_bool_scoped"), "{}", out.code);
+
+        let computed = parse(
+            r#"<input [value]="fullName()" (input)="onName($event)" />"#,
+            "comp.html",
+        );
+        let out = emit_gpui(&computed.template, "comp_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("\"value\""), "{}", out.code);
+
+        let disabled_check = parse(
+            r#"<input type="checkbox" [checked]="on" (change)="toggle()" [disabled]="busy" />"#,
+            "dchk.html",
+        );
+        let out = emit_gpui(&disabled_check.template, "dchk_view");
+        assert!(out.ok(), "{:?}", out.issues);
+
+        let list = parse(
+            r"<ul>@for (item of items; track item) { <li>{{ item }}</li> }</ul>",
+            "for.html",
+        );
+        let out = emit_gpui(&list.template, "for_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains(".children"), "{}", out.code);
     }
 }

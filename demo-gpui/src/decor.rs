@@ -42,20 +42,23 @@ pub fn demo_decor(seed: &str) -> impl IntoElement {
     let tick = seed_to_tick(seed);
 
     let (crab_from, crab_to, mark_from, mark_to) = {
-        let mut s = SLIDE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = SLIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if s.tick != tick {
             s.crab_from = s.crab_to;
             s.mark_from = s.mark_to;
-            for i in 0..CRAB_COUNT {
-                s.crab_to[i] = decor_pose(decor_hash(tick, i as u32, 0), 0, false);
+            for (i, slot) in s.crab_to.iter_mut().enumerate() {
+                *slot = decor_pose(decor_hash(tick, u32::try_from(i).unwrap_or(0), 0), 0, false);
             }
-            for i in 0..MARK_COUNT {
+            for (i, slot) in s.mark_to.iter_mut().enumerate() {
+                let i = u32::try_from(i).unwrap_or(0);
                 let hash = if tick == 0 {
-                    decor_hash(0, i as u32, 1)
+                    decor_hash(0, i, 1)
                 } else {
-                    mark_shuffle_hash(tick, i as u32)
+                    mark_shuffle_hash(tick, i)
                 };
-                s.mark_to[i] = decor_pose(hash, 1, tick == 0);
+                *slot = decor_pose(hash, 1, tick == 0);
             }
             if s.tick == u32::MAX {
                 // First paint: no slide from origin.
@@ -79,8 +82,7 @@ pub fn demo_decor(seed: &str) -> impl IntoElement {
                 .with_easing(ease_in_out),
             move |el, delta| {
                 let phase = (delta + delay).rem_euclid(1.0);
-                let bob = -7.0 * (1.0 - (2.0 * phase - 1.0).abs());
-                el.mt(px(bob))
+                el.mt(px(float_bob(phase)))
             },
         );
         // No `.id()`: leptos decor uses pointer-events: none; GPUI ids create hitboxes
@@ -111,8 +113,7 @@ pub fn demo_decor(seed: &str) -> impl IntoElement {
                     .with_easing(ease_in_out),
                 move |el, delta| {
                     let phase = (delta + delay).rem_euclid(1.0);
-                    let bob = -7.0 * (1.0 - (2.0 * phase - 1.0).abs());
-                    el.mt(px(bob))
+                    el.mt(px(float_bob(phase)))
                 },
             );
         div().absolute().child(logo).with_animation(
@@ -137,7 +138,11 @@ pub fn demo_decor(seed: &str) -> impl IntoElement {
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
+    (b - a).mul_add(t, a)
+}
+
+fn float_bob(phase: f32) -> f32 {
+    -7.0 * (1.0 - 2.0f32.mul_add(phase, -1.0).abs())
 }
 
 /// `main.css`: `drop-shadow(0 2px 6px rgb(229 57 53 / 40%))` (glyph stays default 🦀).

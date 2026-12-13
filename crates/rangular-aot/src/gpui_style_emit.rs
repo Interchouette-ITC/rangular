@@ -51,7 +51,7 @@ pub fn style_chain_from_decls(decls: &[&GpuiDecl]) -> TokenStream {
 }
 
 /// Style chain plus optional flex-track list when CSS grid tracks cannot map to
-/// equal [`grid_cols`] (GPUI has no per-track `minmax` / `auto` template API).
+/// equal `grid_cols` (GPUI has no per-track `minmax` / `auto` template API).
 #[must_use]
 pub fn style_chain_and_flex_tracks(decls: &[&GpuiDecl]) -> (TokenStream, Option<Vec<GridTrack>>) {
     let tracks = decls
@@ -128,7 +128,7 @@ pub fn wrap_child_for_track(track: &GridTrack, child: &TokenStream) -> TokenStre
     }
 }
 
-/// CSS `z-index` for `tag`/classes, mapped to [`gpui::deferred`] priority.
+/// CSS `z-index` for `tag`/classes, mapped to `gpui::deferred` priority.
 #[must_use]
 pub fn z_index_priority(
     sheet: Option<&GpuiStyleSheet>,
@@ -1019,6 +1019,41 @@ mod tests {
         parse_simple_track("3fr");
         parse_simple_track("auto");
         parse_track_px("0");
+
+        let row_flex = [GpuiDecl {
+            property: "display".into(),
+            value: "flex".into(),
+        }];
+        let row_refs: Vec<&GpuiDecl> = row_flex.iter().collect();
+        let row_src = style_chain_from_decls(&row_refs).to_string();
+        assert!(row_src.contains("flex_row"), "{row_src}");
+
+        assert_eq!(parse_grid_cols("repeat(3, 1fr)"), Some(3));
+        assert_eq!(
+            parse_grid_tracks("repeat(4, auto)"),
+            Some(vec![GridTrack::Flex; 4])
+        );
+        assert!(parse_grid_tracks("repeat(2, 10px)").is_some());
+        assert!(parse_grid_tracks("1fr   ").is_some());
+        assert!(parse_grid_tracks("repeat(2, minmax(0, 1fr) minmax(0, 1fr))").is_none());
+        assert!(
+            decl_tokens(&GpuiDecl {
+                property: "grid-template-columns".into(),
+                value: "repeat(3, 1fr)".into(),
+            })
+            .is_some()
+        );
+        assert!(
+            decl_tokens(&GpuiDecl {
+                property: "padding".into(),
+                value: "1px 2px 3px 4px 5px".into(),
+            })
+            .is_none()
+        );
+        assert!(
+            border_shorthand_tokens("1px solid").is_some()
+                && border_shorthand_tokens("1px solid #abc").is_some()
+        );
     }
 
     #[test]

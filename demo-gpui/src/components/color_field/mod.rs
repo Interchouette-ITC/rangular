@@ -20,7 +20,7 @@ pub struct ColorFieldHost {
     hex_draft: String,
     input_id: String,
     palette_open: bool,
-    /// Open kit ColorPicker (replaces OS `<input type=color>` dialog).
+    /// Open kit `ColorPicker` (replaces OS `<input type=color>` dialog).
     pub picker_open: bool,
     has_override: bool,
     swatches: Vec<String>,
@@ -42,7 +42,7 @@ impl ColorFieldHost {
         }
     }
 
-    pub fn swatch_hexes() -> &'static [&'static str; 12] {
+    pub const fn swatch_hexes() -> &'static [&'static str; 12] {
         &SWATCHES
     }
 
@@ -64,7 +64,7 @@ impl ColorFieldHost {
         self.palette_open
     }
 
-    pub fn dismiss_overlays(&mut self) {
+    pub const fn dismiss_overlays(&mut self) {
         self.palette_open = false;
         self.picker_open = false;
     }

@@ -469,6 +469,14 @@ mod tests {
             Some(("onError", &error)),
             LoopScope::NONE,
         );
+        host.emit_img_lifecycle_scoped(
+            "k3",
+            "https://example.test/x.png",
+            None,
+            None,
+            LoopScope::NONE,
+        );
+        host.emit_img_lifecycle_scoped("k4", "/missing.png", None, None, LoopScope::NONE);
         assert_eq!(
             call_args_scoped(&host, &Expr::Ident("not-a-call".into()), LoopScope::NONE).len(),
             0

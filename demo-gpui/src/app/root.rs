@@ -1,5 +1,7 @@
 //! Demo root entity: hosts, seed sync, active panel, scroll.
 
+#![allow(clippy::derive_partial_eq_without_eq)]
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -280,7 +282,8 @@ impl DemoRoot {
         if painted.contains(&pos) {
             return false;
         }
-        self.color_field.with_host_mut(|h| h.dismiss_overlays());
+        self.color_field
+            .with_host_mut(crate::components::color_field::ColorFieldHost::dismiss_overlays);
         self.color_picker_armed = false;
         self.color_picker_was_open = false;
         true

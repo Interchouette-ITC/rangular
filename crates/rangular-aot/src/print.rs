@@ -68,6 +68,10 @@ fn write_tree(tt: TokenTree, out: &mut String, needs_space: &mut bool, last_char
         }
         TokenTree::Punct(punct) => {
             let ch = punct.as_char();
+            // `quote!` leaves `&&` / `||` then `!` adjacent; clippy wants `&& !x`.
+            if *needs_space && ch == '!' && matches!(*last_char, '&' | '|') {
+                out.push(' ');
+            }
             out.push(ch);
             *needs_space = match ch {
                 '<' | ':' | '.' | '#' | '=' => false,
@@ -130,5 +134,12 @@ mod tests {
         out.extend([TokenTree::Literal(Literal::string("seed-bar"))]);
         let src = tokens_to_rust_source(&out);
         assert_eq!(src, r#"class="seed-bar""#);
+    }
+
+    #[test]
+    fn and_not_has_space_for_clippy() {
+        use quote::quote;
+        let src = tokens_to_rust_source(&quote! { a && !b });
+        assert!(src.contains("&& !"), "{src}");
     }
 }

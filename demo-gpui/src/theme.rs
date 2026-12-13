@@ -1,7 +1,7 @@
 //! Tokens for root background/text and the code showcase rail (`showcase.css`).
 //! Panel/hero chrome comes from generated `shell_styles` + `main.css`.
 
-use gpui::{hsla, Hsla, Rgba};
+use gpui::{Hsla, Rgba, hsla};
 
 pub const BG: u32 = 0x0013_1722;
 pub const TEXT: u32 = 0x00d1_d4dc;
@@ -36,23 +36,36 @@ pub fn accent_badge_border() -> Hsla {
     hsla(8. / 360., 0.70, 0.49, 0.35)
 }
 
-/// Parse `#rrggbb` / `rrggbb` into GPUI `Hsla` (kit ColorPicker + accent sync).
+/// Parse `#rrggbb` / `rrggbb` into GPUI `Hsla` (kit `ColorPicker` + accent sync).
 #[must_use]
 pub fn hex_to_hsla(hex: &str) -> Hsla {
     let rgb = rangular::aot::hex_to_gpui_rgb(hex);
     Rgba {
-        r: ((rgb >> 16) & 0xff) as f32 / 255.,
-        g: ((rgb >> 8) & 0xff) as f32 / 255.,
-        b: (rgb & 0xff) as f32 / 255.,
+        r: byte_channel(rgb >> 16),
+        g: byte_channel(rgb >> 8),
+        b: byte_channel(rgb),
         a: 1.,
     }
     .into()
+}
+
+fn byte_channel(bits: u32) -> f32 {
+    f32::from(u8::try_from(bits & 0xff).unwrap_or(0)) / 255.
 }
 
 /// Format GPUI color as `#rrggbb` for host accent state.
 #[must_use]
 pub fn hsla_to_hex(color: Hsla) -> String {
     let rgba = Rgba::from(color);
-    let ch = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", ch(rgba.r), ch(rgba.g), ch(rgba.b))
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        unit_to_u8(rgba.r),
+        unit_to_u8(rgba.g),
+        unit_to_u8(rgba.b)
+    )
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn unit_to_u8(v: f32) -> u8 {
+    (v.clamp(0., 1.) * 255.).round() as u8
 }

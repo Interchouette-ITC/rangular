@@ -140,87 +140,98 @@ impl DemoRoot {
                 BoxShadow::new(px(0.), px(18.), hsla(0., 0., 0., 0.45)).blur_radius(px(50.)),
             ])
             .occlude()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .px_3()
-                    .pt_3()
-                    .pb_2()
-                    .border_b_1()
-                    .border_color(theme::showcase_border())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::TEXT_WHITE))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(panel_name),
-                            )
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(theme::accent_badge_border())
-                                    .bg(theme::accent_badge_bg())
-                                    .text_size(px(11.))
-                                    .font_family(SharedString::from("monospace"))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::ACCENT_SOFT))
-                                    .child(lang_label),
-                            ),
-                    )
-                    .child(self.rail_tabs(cx)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .id("rail-code-scroll")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(10.))
-                    .pt(px(14.))
-                    .pb(px(8.))
-                    .font_family(SharedString::from("monospace"))
-                    // Leptos `--showcase-code-size: 0.8125rem` + line-height 1.55.
-                    .text_size(px(13.))
-                    .line_height(px(20.))
-                    .text_color(rgb(theme::TEXT))
-                    .child(code_text),
-            )
+            .child(self.showcase_head(cx, panel_name, lang_label))
+            .child(showcase_code_scroll(code_text))
+            .child(showcase_status(status))
+    }
+
+    fn showcase_head(
+        &self,
+        cx: &Context<Self>,
+        panel_name: &'static str,
+        lang_label: &'static str,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_3()
+            .pt_3()
+            .pb_2()
+            .border_b_1()
+            .border_color(theme::showcase_border())
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap_2()
-                    .px(px(14.))
-                    .py(px(8.))
-                    .border_t_1()
-                    .border_color(theme::showcase_border())
                     .child(
                         div()
-                            .w(px(7.))
-                            .h(px(7.))
-                            .rounded_full()
-                            .bg(rgb(theme::LIVE_DOT)),
+                            .text_size(px(15.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT_WHITE))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(panel_name),
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
-                            .text_color(rgb(theme::TEXT_MUTED))
-                            .child(status),
+                            .px_2()
+                            .py_1()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme::accent_badge_border())
+                            .bg(theme::accent_badge_bg())
+                            .text_size(px(11.))
+                            .font_family(SharedString::from("monospace"))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::ACCENT_SOFT))
+                            .child(lang_label),
                     ),
             )
+            .child(self.rail_tabs(cx))
     }
+}
+
+fn showcase_code_scroll(code_text: String) -> impl IntoElement {
+    div()
+        .flex_1()
+        .id("rail-code-scroll")
+        .min_h_0()
+        .overflow_y_scroll()
+        .px(px(10.))
+        .pt(px(14.))
+        .pb(px(8.))
+        .font_family(SharedString::from("monospace"))
+        // Leptos `--showcase-code-size: 0.8125rem` + line-height 1.55.
+        .text_size(px(13.))
+        .line_height(px(20.))
+        .text_color(rgb(theme::TEXT))
+        .child(code_text)
+}
+
+fn showcase_status(status: String) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px(px(14.))
+        .py(px(8.))
+        .border_t_1()
+        .border_color(theme::showcase_border())
+        .child(
+            div()
+                .w(px(7.))
+                .h(px(7.))
+                .rounded_full()
+                .bg(rgb(theme::LIVE_DOT)),
+        )
+        .child(
+            div()
+                .text_size(px(13.))
+                .text_color(rgb(theme::TEXT_MUTED))
+                .child(status),
+        )
 }

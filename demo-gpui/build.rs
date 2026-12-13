@@ -1,4 +1,7 @@
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
+
+use rangular::css::GpuiStyleSheet;
 
 fn main() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -33,11 +36,109 @@ fn main() {
     emit_shell_styles(&manifest, &out_dir);
 }
 
+struct Spec {
+    rust_fn: &'static str,
+    tag: &'static str,
+    classes: &'static [&'static str],
+    div_root: bool,
+}
+
+const SHELL_SPECS: [Spec; 15] = [
+    Spec {
+        rust_fn: "demo_main",
+        tag: "main",
+        classes: &["demo"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_hero",
+        tag: "div",
+        classes: &["demo__hero"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_hero_copy",
+        tag: "div",
+        classes: &["demo__hero-copy"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_title",
+        tag: "h1",
+        classes: &["demo__title"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_title_logo",
+        tag: "img",
+        classes: &["demo__title-logo"],
+        div_root: false,
+    },
+    Spec {
+        rust_fn: "demo_subtitle",
+        tag: "p",
+        classes: &["demo__subtitle"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_hero_seed_bar",
+        tag: "section",
+        classes: &["seed-bar"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_nav",
+        tag: "nav",
+        classes: &["demo__nav"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_nav_link",
+        tag: "a",
+        classes: &["demo__nav-link"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_panel",
+        tag: "section",
+        classes: &["demo__panel"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_panel_title",
+        tag: "h2",
+        classes: &["demo__panel-title"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_panel_head",
+        tag: "div",
+        classes: &["demo__panel-head"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_panel_mark",
+        tag: "img",
+        classes: &["demo__panel-mark"],
+        div_root: false,
+    },
+    Spec {
+        rust_fn: "demo_decor",
+        tag: "div",
+        classes: &["demo-decor"],
+        div_root: true,
+    },
+    Spec {
+        rust_fn: "demo_decor_crab",
+        tag: "div",
+        classes: &["demo-decor__crab"],
+        div_root: true,
+    },
+];
+
 /// Fluent GPUI starters for app shell chrome from shared `demo-leptos/style/main.css`.
 fn emit_shell_styles(manifest: &Path, out_dir: &Path) {
-    use rangular::aot::gpui_style_emit::{style_chain_for_element, style_chain_from_decls};
-    use rangular::aot::tokens_to_rust_source;
-    use rangular::css::{GpuiDecl, GpuiPseudo, GpuiTarget, compile_scss_to_gpui_best_effort};
+    use rangular::css::compile_scss_to_gpui_best_effort;
 
     let css_path = manifest.join("../demo-leptos/style/main.css");
     let css = std::fs::read_to_string(&css_path).unwrap_or_else(|err| {
@@ -46,133 +147,46 @@ fn emit_shell_styles(manifest: &Path, out_dir: &Path) {
     println!("cargo:rerun-if-changed={}", css_path.display());
 
     let sheet = compile_scss_to_gpui_best_effort(&css);
-
-    struct Spec {
-        rust_fn: &'static str,
-        tag: &'static str,
-        classes: &'static [&'static str],
-        div_root: bool,
-    }
-
-    let specs = [
-        Spec {
-            rust_fn: "demo_main",
-            tag: "main",
-            classes: &["demo"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_hero",
-            tag: "div",
-            classes: &["demo__hero"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_hero_copy",
-            tag: "div",
-            classes: &["demo__hero-copy"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_title",
-            tag: "h1",
-            classes: &["demo__title"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_title_logo",
-            tag: "img",
-            classes: &["demo__title-logo"],
-            div_root: false,
-        },
-        Spec {
-            rust_fn: "demo_subtitle",
-            tag: "p",
-            classes: &["demo__subtitle"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_hero_seed_bar",
-            tag: "section",
-            classes: &["seed-bar"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_nav",
-            tag: "nav",
-            classes: &["demo__nav"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_nav_link",
-            tag: "a",
-            classes: &["demo__nav-link"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_panel",
-            tag: "section",
-            classes: &["demo__panel"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_panel_title",
-            tag: "h2",
-            classes: &["demo__panel-title"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_panel_head",
-            tag: "div",
-            classes: &["demo__panel-head"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_panel_mark",
-            tag: "img",
-            classes: &["demo__panel-mark"],
-            div_root: false,
-        },
-        Spec {
-            rust_fn: "demo_decor",
-            tag: "div",
-            classes: &["demo-decor"],
-            div_root: true,
-        },
-        Spec {
-            rust_fn: "demo_decor_crab",
-            tag: "div",
-            classes: &["demo-decor__crab"],
-            div_root: true,
-        },
-    ];
-
     let mut out = String::from(
-        "// @generated from demo-leptos/style/main.css — do not edit.\n\
+        "// @generated from demo-leptos/style/main.css - do not edit.\n\
          use gpui::div;\n\n",
     );
+    emit_shell_spec_fns(&mut out, &sheet);
+    emit_nav_link_active(&mut out, &sheet);
 
-    for spec in specs {
-        let tokens = style_chain_for_element(
-            Some(&sheet),
-            spec.tag,
-            spec.classes,
-            false,
-            None,
-        );
+    let rs_path = out_dir.join("shell_styles.rs");
+    std::fs::write(&rs_path, out).unwrap_or_else(|err| {
+        panic!("write {}: {err}", rs_path.display());
+    });
+}
+
+fn emit_shell_spec_fns(out: &mut String, sheet: &GpuiStyleSheet) {
+    use rangular::aot::gpui_style_emit::style_chain_for_element;
+    use rangular::aot::tokens_to_rust_source;
+
+    for spec in &SHELL_SPECS {
+        let tokens = style_chain_for_element(Some(sheet), spec.tag, spec.classes, false, None);
         let chain = tokens_to_rust_source(&tokens);
         if spec.div_root {
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "#[must_use]\npub fn {}() -> gpui::Div {{\n    div(){chain}\n}}\n\n",
                 spec.rust_fn
-            ));
+            );
         } else {
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "#[must_use]\npub fn {}<I: gpui::Styled>(base: I) -> I {{\n    base{chain}\n}}\n\n",
                 spec.rust_fn
-            ));
+            );
         }
     }
+}
+
+fn emit_nav_link_active(out: &mut String, sheet: &GpuiStyleSheet) {
+    use rangular::aot::gpui_style_emit::style_chain_from_decls;
+    use rangular::aot::tokens_to_rust_source;
+    use rangular::css::{GpuiDecl, GpuiPseudo, GpuiTarget};
 
     let hover_decls: Vec<&GpuiDecl> = sheet
         .rules
@@ -187,14 +201,10 @@ fn emit_shell_styles(manifest: &Path, out_dir: &Path) {
         .flat_map(|rule| rule.decls.iter())
         .collect();
     let hover_chain = tokens_to_rust_source(&style_chain_from_decls(&hover_decls));
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "#[must_use]\npub fn demo_nav_link_active<I: gpui::Styled>(base: I) -> I {{\n    base{hover_chain}\n}}\n\n"
-    ));
-
-    let rs_path = out_dir.join("shell_styles.rs");
-    std::fs::write(&rs_path, out).unwrap_or_else(|err| {
-        panic!("write {}: {err}", rs_path.display());
-    });
+    );
 }
 
 fn compile_panel(components: &Path, out_dir: &Path, dir: &str, fn_name: &str) {

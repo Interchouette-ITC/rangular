@@ -12,7 +12,7 @@ use crate::shell_styles;
 use super::DemoRoot;
 
 impl DemoRoot {
-    pub(super) fn hero(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn hero(&self, _window: &mut Window, cx: &Context<Self>) -> impl IntoElement {
         let nav: Vec<_> = PANEL_NAV
             .iter()
             .map(|(id, label)| {
