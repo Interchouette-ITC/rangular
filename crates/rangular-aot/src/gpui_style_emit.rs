@@ -417,7 +417,7 @@ fn parse_grid_tracks(value: &str) -> Option<Vec<GridTrack>> {
     }
     let mut tracks = Vec::new();
     let mut rest = value;
-    while !rest.is_empty() {
+    loop {
         rest = rest.trim_start();
         if rest.is_empty() {
             break;
@@ -543,9 +543,7 @@ fn border_shorthand_tokens(value: &str) -> Option<TokenStream> {
         if part == "solid" || part == "dashed" || part == "dotted" || part == "none" {
             continue;
         }
-        if part.starts_with('#') {
-            color = Some(part);
-        }
+        color = part.starts_with('#').then_some(part).or(color);
     }
     match color {
         Some(hex) => {

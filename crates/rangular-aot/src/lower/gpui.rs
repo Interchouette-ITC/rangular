@@ -683,13 +683,12 @@ fn apply_has_class_styles(
     };
     let loop_scope_styles = scope_loop(scope);
     for (child_class, decls) in sheet.has_class_rules_for(class_refs) {
-        let Some(has_expr) = find_class_binding_expr(&el.children, child_class) else {
+        let has_style = style_chain_from_decls(&decls);
+        let Some(has_expr) =
+            find_class_binding_expr(&el.children, child_class).filter(|_| !has_style.is_empty())
+        else {
             continue;
         };
-        let has_style = style_chain_from_decls(&decls);
-        if has_style.is_empty() {
-            continue;
-        }
         let ex = hoist.hoist_expr(has_expr);
         chain = quote! {
             #chain.when(host.eval_truthy_scoped(&#ex, #loop_scope_styles), |el| {
@@ -756,40 +755,33 @@ fn text_input_baseline(
 ) -> TokenStream {
     let fill = width_is_full(ctx.styles, tag, class_refs, as_host, Some(input_type));
     let pad = if style_has_padding(ctx.styles, tag, class_refs, as_host, Some(input_type)) {
-        quote! {}
+        TokenStream::new()
     } else {
         quote! { .px_2().py_1() }
     };
     let font_px =
         style_font_size_px(ctx.styles, tag, class_refs, as_host, Some(input_type)).unwrap_or(14.0);
     let line_px = (font_px * 1.45 * 10.0).round() / 10.0;
-    if fill {
-        quote! {
-            #chain
-                .flex_row()
-                .items_center()
-                .border_1()
-                #pad
-                .w_full()
-                .min_w(gpui::px(0.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .line_height(gpui::px(#line_px))
-        }
+    let width = if fill {
+        quote! { .w_full() }
     } else {
         quote! {
-            #chain
-                .flex_row()
-                .items_center()
-                .border_1()
-                #pad
-                .w(gpui::px(224.))
-                .min_w(gpui::px(0.))
-                .max_w(gpui::px(224.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .line_height(gpui::px(#line_px))
+            .w(gpui::px(224.))
+            .min_w(gpui::px(0.))
+            .max_w(gpui::px(224.))
         }
+    };
+    quote! {
+        #chain
+            .flex_row()
+            .items_center()
+            .border_1()
+            #pad
+            #width
+            .min_w(gpui::px(0.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .line_height(gpui::px(#line_px))
     }
 }
 
@@ -1358,48 +1350,29 @@ fn event_handler_name(expr: &Expr) -> String {
 
 /// Find `[class.name]="expr"` in a subtree (for `:has(.name)` subject wiring).
 fn find_class_binding_expr<'a>(nodes: &'a [Node], class_name: &str) -> Option<&'a Expr> {
-    for node in nodes {
-        match node {
-            Node::Element(el) => {
-                for attr in &el.attrs {
-                    if let Attr::Class { name, expr, .. } = attr
-                        && name == class_name
-                    {
-                        return Some(expr);
-                    }
-                }
-                if let Some(expr) = find_class_binding_expr(&el.children, class_name) {
-                    return Some(expr);
-                }
-            }
-            Node::For(block) => {
-                if let Some(expr) = find_class_binding_expr(&block.body, class_name) {
-                    return Some(expr);
-                }
-            }
-            Node::If(block) => {
-                if let Some(expr) = find_class_binding_expr(&block.then_branch, class_name) {
-                    return Some(expr);
-                }
-                if let Some(else_branch) = &block.else_branch
-                    && let Some(expr) = find_class_binding_expr(else_branch, class_name)
-                {
-                    return Some(expr);
-                }
-            }
-            Node::NgTemplate(t) => {
-                if let Some(expr) = find_class_binding_expr(&t.body, class_name) {
-                    return Some(expr);
-                }
-            }
-            Node::Comment(_, _)
-            | Node::Doctype(_)
-            | Node::Text(_, _)
-            | Node::Interpolation(_, _)
-            | Node::Projection(_) => {}
-        }
-    }
-    None
+    nodes.iter().find_map(|node| match node {
+        Node::Element(el) => el
+            .attrs
+            .iter()
+            .find_map(|attr| match attr {
+                Attr::Class { name, expr, .. } if name == class_name => Some(expr),
+                _ => None,
+            })
+            .or_else(|| find_class_binding_expr(&el.children, class_name)),
+        Node::For(block) => find_class_binding_expr(&block.body, class_name),
+        Node::If(block) => find_class_binding_expr(&block.then_branch, class_name).or_else(|| {
+            block
+                .else_branch
+                .as_ref()
+                .and_then(|else_branch| find_class_binding_expr(else_branch, class_name))
+        }),
+        Node::NgTemplate(t) => find_class_binding_expr(&t.body, class_name),
+        Node::Comment(_, _)
+        | Node::Doctype(_)
+        | Node::Text(_, _)
+        | Node::Interpolation(_, _)
+        | Node::Projection(_) => None,
+    })
 }
 
 /// Attach element children. `@for` is flattened with `.children(...)` so items
@@ -1419,25 +1392,23 @@ fn lower_child_attach(
     let mut out = TokenStream::new();
     let mut track_i = 0usize;
     for node in nodes {
-        match node {
-            Node::For(block) => {
-                if let Some(iter) = lower_for_iter(block, issues, scope, templates, hoist, ctx) {
-                    out.extend(quote! { .children(#iter) });
-                }
+        if let Node::For(block) = node {
+            if let Some(iter) = lower_for_iter(block, issues, scope, templates, hoist, ctx) {
+                out.extend(quote! { .children(#iter) });
             }
-            other => {
-                if let Some(part) = lower_node(other, issues, scope, templates, hoist, ctx, false) {
-                    let child = if let Some(tracks) = flex_tracks {
-                        let track = tracks.get(track_i).copied().unwrap_or(GridTrack::Flex);
-                        track_i = track_i.saturating_add(1);
-                        wrap_child_for_track(&track, &part)
-                    } else {
-                        part
-                    };
-                    out.extend(quote! { .child(#child) });
-                }
-            }
+            continue;
         }
+        let Some(part) = lower_node(node, issues, scope, templates, hoist, ctx, false) else {
+            continue;
+        };
+        let child = if let Some(tracks) = flex_tracks {
+            let track = tracks.get(track_i).copied().unwrap_or(GridTrack::Flex);
+            track_i = track_i.saturating_add(1);
+            wrap_child_for_track(&track, &part)
+        } else {
+            part
+        };
+        out.extend(quote! { .child(#child) });
     }
     out
 }
@@ -2314,6 +2285,17 @@ mod tests {
             pseudo: rangular_css::GpuiPseudo::None,
             decls: vec![],
         });
+        sheet.rules.push(rangular_css::GpuiRule {
+            target: rangular_css::GpuiTarget::Has {
+                subject_class: "host".into(),
+                child_class: "nope".into(),
+            },
+            pseudo: rangular_css::GpuiPseudo::None,
+            decls: vec![rangular_css::GpuiDecl {
+                property: "color".into(),
+                value: "#ce422b".into(),
+            }],
+        });
         let host_el = Element {
             tag: "div".into(),
             attrs: vec![],
@@ -2347,11 +2329,12 @@ mod tests {
         let _ = div_tag_baseline("th", ElementKind::Other, "", &ctx, &[], false);
         let _ = div_tag_baseline("td", ElementKind::Other, "", &ctx, &[], false);
 
-        let padded = compile_scss_to_gpui("input[type=text] { width: 100%; padding: 4px; }");
+        let padded =
+            compile_scss_to_gpui_best_effort("input[type=text] { width: 100%; padding: 4px; }");
         let ctx_pad = LowerCtx {
             styles: Some(&padded),
         };
-        let _ = text_input_baseline(
+        let filled = text_input_baseline(
             &quote! { gpui::div() },
             "input",
             "text",
@@ -2359,18 +2342,25 @@ mod tests {
             &[],
             false,
         );
-        let fill_only = compile_scss_to_gpui("input[type=text] { width: 100%; }");
-        let ctx_fill = LowerCtx {
-            styles: Some(&fill_only),
-        };
+        assert!(filled.to_string().contains("w_full"), "{filled}");
+        let unpadded = compile_scss_to_gpui_best_effort("input[type=password] { color: #fff; }");
         let _ = text_input_baseline(
             &quote! { gpui::div() },
             "input",
-            "text",
-            &ctx_fill,
+            "password",
+            &LowerCtx {
+                styles: Some(&unpadded),
+            },
             &[],
             false,
         );
+        let text_html = parse(
+            r#"<input type="text" [value]="name" (input)="onName($event)" />"#,
+            "fill.html",
+        );
+        let out = emit_gpui_with_styles(&text_html.template, "fill_view", Some(&padded));
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("w_full"), "{}", out.code);
 
         let table = parse("<table><tr><th>h</th><td>c</td></tr></table>", "table.html");
         let out = emit_gpui(&table.template, "table_view");
@@ -2406,5 +2396,23 @@ mod tests {
         let out = emit_gpui(&list.template, "for_view");
         assert!(out.ok(), "{:?}", out.issues);
         assert!(out.code.contains(".children"), "{}", out.code);
+
+        let mut for_issues = Vec::new();
+        let mut for_hoist = HoistState::new();
+        let _ = lower_child_attach(
+            &[Node::For(ForBlock {
+                item: "item".into(),
+                iter: Expr::Ident("items".into()),
+                track: None,
+                body: vec![Node::Doctype(rangular_parser::Span::EMPTY)],
+                span: rangular_parser::Span::EMPTY,
+            })],
+            &mut for_issues,
+            &scope,
+            &templates,
+            &mut for_hoist,
+            &ctx,
+            None,
+        );
     }
 }
