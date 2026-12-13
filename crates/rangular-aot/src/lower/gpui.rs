@@ -2500,5 +2500,18 @@ mod tests {
         let out = emit_gpui_with_styles(&parsed.template, "contents_view", Some(&contents));
         assert!(!out.ok());
         assert!(out.issues.iter().any(|i| i.code == "RANG324"));
+
+        let loop_img = parse(
+            r#"@for (item of items; track item) { <img [src]="item" (load)="onLoad($event)" /> }"#,
+            "loop-img.html",
+        );
+        let out = emit_gpui(&loop_img.template, "loop_img_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("format!") && compact.contains("__rangular_index"),
+            "{}",
+            out.code
+        );
     }
 }

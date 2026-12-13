@@ -485,6 +485,18 @@ mod tests {
             LoopScope::NONE,
         );
         host.emit_img_lifecycle_scoped("k4", "/missing.png", None, None, LoopScope::NONE);
+        let tmp = std::env::temp_dir().join("rangular-img-lifecycle-ok.png");
+        std::fs::write(&tmp, b"x").expect("temp img");
+        let before = host.eval_bool(&Expr::Ident("visible".into()));
+        host.emit_img_lifecycle_scoped(
+            "k5",
+            tmp.to_str().expect("utf8 path"),
+            Some(("onLoad", &load)),
+            None,
+            LoopScope::NONE,
+        );
+        assert_ne!(host.eval_bool(&Expr::Ident("visible".into())), before);
+        let _ = std::fs::remove_file(&tmp);
         assert_eq!(
             call_args_scoped(&host, &Expr::Ident("not-a-call".into()), LoopScope::NONE).len(),
             0
