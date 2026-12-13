@@ -13,21 +13,113 @@ pub fn style_chain_for_reporting(
     classes: &[&str],
     as_host: bool,
 ) -> TokenStream {
+    style_chain_for_element(sheet, tag, classes, as_host, None)
+}
+
+/// Like [`style_chain_for_reporting`], with optional `input type` for typed rules.
+pub fn style_chain_for_element(
+    sheet: Option<&GpuiStyleSheet>,
+    tag: &str,
+    classes: &[&str],
+    as_host: bool,
+    input_type: Option<&str>,
+) -> TokenStream {
+    style_chain_for_element_with_tracks(sheet, tag, classes, as_host, input_type).0
+}
+
+/// Style chain and optional flex-emulated grid tracks for mixed templates.
+pub fn style_chain_for_element_with_tracks(
+    sheet: Option<&GpuiStyleSheet>,
+    tag: &str,
+    classes: &[&str],
+    as_host: bool,
+    input_type: Option<&str>,
+) -> (TokenStream, Option<Vec<GridTrack>>) {
     let Some(sheet) = sheet else {
-        return TokenStream::new();
+        return (TokenStream::new(), None);
     };
-    style_chain_from_decls(&sheet.decls_for(tag, classes, as_host))
+    style_chain_and_flex_tracks(&sheet.decls_for_element(tag, classes, as_host, input_type))
 }
 
 /// Fluent chain for an explicit decl list (e.g. `:has` rule bodies).
 pub fn style_chain_from_decls(decls: &[&GpuiDecl]) -> TokenStream {
+    style_chain_and_flex_tracks(decls).0
+}
+
+/// Style chain plus optional flex-track list when CSS grid tracks cannot map to
+/// equal [`grid_cols`] (GPUI has no per-track `minmax` / `auto` template API).
+pub fn style_chain_and_flex_tracks(decls: &[&GpuiDecl]) -> (TokenStream, Option<Vec<GridTrack>>) {
+    let tracks = decls
+        .iter()
+        .rev()
+        .find(|d| d.property == "grid-template-columns")
+        .and_then(|d| parse_grid_tracks(&d.value));
+    let flex_tracks = tracks.filter(|t| grid_tracks_need_flex(t));
+    let flex_direction = decls
+        .iter()
+        .find(|d| d.property == "flex-direction")
+        .map(|d| d.value.as_str());
     let mut out = TokenStream::new();
+    if flex_tracks.is_some() {
+        // Replace display:grid + template with a row flex; children get track wraps.
+        out.extend(quote! { .flex_row() });
+    }
     for decl in decls {
+        if flex_tracks.is_some()
+            && (decl.property == "grid-template-columns"
+                || (decl.property == "display" && decl.value == "grid"))
+        {
+            continue;
+        }
+        if decl.property == "display" && (decl.value == "flex" || decl.value == "inline-flex") {
+            // CSS flex defaults to row; do not force row when `flex-direction: column` is set.
+            if flex_direction.is_some_and(|dir| dir == "column" || dir == "column-reverse") {
+                out.extend(quote! { .flex() });
+            } else {
+                out.extend(quote! { .flex().flex_row() });
+            }
+            continue;
+        }
         if let Some(tokens) = decl_tokens(decl) {
             out.extend(tokens);
         }
     }
-    out
+    (out, flex_tracks)
+}
+
+/// One CSS grid track, for flex-row emulation under GPUI.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GridTrack {
+    /// `auto` / `max-content`-like: size to child, no shrink.
+    Auto,
+    /// `1fr` / `minmax(0, 1fr)`: take remaining space.
+    Flex,
+    /// `minmax(min, max)` lengths (px).
+    Fixed { min_px: f32, max_px: f32 },
+}
+
+/// Wrap a child so it participates as one flex-emulated grid track.
+pub fn wrap_child_for_track(track: &GridTrack, child: TokenStream) -> TokenStream {
+    match track {
+        GridTrack::Auto => quote! {
+            gpui::div().flex_shrink_0().child(#child)
+        },
+        GridTrack::Flex => quote! {
+            gpui::div()
+                .flex_1()
+                .min_w(gpui::px(0.))
+                .overflow_hidden()
+                .child(#child)
+        },
+        GridTrack::Fixed { min_px, max_px } => quote! {
+            gpui::div()
+                .w(gpui::px(#max_px))
+                .min_w(gpui::px(#min_px))
+                .max_w(gpui::px(#max_px))
+                .flex_shrink_0()
+                .child(#child)
+        },
+    }
 }
 
 /// CSS `z-index` for `tag`/classes, mapped to [`gpui::deferred`] priority.
@@ -40,11 +132,74 @@ pub fn z_index_priority(
 ) -> Option<u32> {
     let sheet = sheet?;
     sheet
-        .decls_for(tag, classes, as_host)
+        .decls_for_element(tag, classes, as_host, None)
         .into_iter()
         .rev()
         .find(|d| d.property == "z-index")
         .and_then(|d| parse_z_index(&d.value))
+}
+
+/// True when SCSS sets `width: 100%` (text fields should fill the grid track).
+#[must_use]
+pub fn width_is_full(
+    sheet: Option<&GpuiStyleSheet>,
+    tag: &str,
+    classes: &[&str],
+    as_host: bool,
+    input_type: Option<&str>,
+) -> bool {
+    let Some(sheet) = sheet else {
+        return false;
+    };
+    sheet
+        .decls_for_element(tag, classes, as_host, input_type)
+        .iter()
+        .any(|d| d.property == "width" && (d.value == "100%" || d.value == "100vw"))
+}
+
+/// True when SCSS sets padding (skip AOT baseline `px_2`/`py_1` so height matches DOM).
+#[must_use]
+pub fn style_has_padding(
+    sheet: Option<&GpuiStyleSheet>,
+    tag: &str,
+    classes: &[&str],
+    as_host: bool,
+    input_type: Option<&str>,
+) -> bool {
+    let Some(sheet) = sheet else {
+        return false;
+    };
+    sheet
+        .decls_for_element(tag, classes, as_host, input_type)
+        .iter()
+        .any(|d| {
+            matches!(
+                d.property.as_str(),
+                "padding"
+                    | "padding-top"
+                    | "padding-right"
+                    | "padding-bottom"
+                    | "padding-left"
+            )
+        })
+}
+
+/// SCSS `font-size` in px when present (for line-height parity with `normal` ≈ 1.45×).
+#[must_use]
+pub fn style_font_size_px(
+    sheet: Option<&GpuiStyleSheet>,
+    tag: &str,
+    classes: &[&str],
+    as_host: bool,
+    input_type: Option<&str>,
+) -> Option<f32> {
+    let sheet = sheet?;
+    sheet
+        .decls_for_element(tag, classes, as_host, input_type)
+        .iter()
+        .rev()
+        .find(|d| d.property == "font-size")
+        .and_then(|d| parse_px(&d.value))
 }
 
 fn parse_z_index(value: &str) -> Option<u32> {
@@ -99,6 +254,7 @@ fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
             "flex-start" | "start" => Some(quote! { .items_start() }),
             "flex-end" | "end" => Some(quote! { .items_end() }),
             "stretch" => Some(quote! { .items_stretch() }),
+            "baseline" => Some(quote! { .items_baseline() }),
             _ => None,
         },
         "justify-content" => match value {
@@ -108,7 +264,15 @@ fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
             "space-between" => Some(quote! { .justify_between() }),
             _ => None,
         },
-        "gap" => length_method("gap", value),
+        // Two-value `gap: row col` → use column gap (grid track spacing).
+        "gap" => {
+            let parts: Vec<&str> = value.split_whitespace().collect();
+            match parts.as_slice() {
+                [one] => length_method("gap", one),
+                [_, col] => length_method("gap", col),
+                _ => length_method("gap", value),
+            }
+        }
         "width" => length_method("w", value),
         "height" => length_method("h", value),
         "min-width" => length_method("min_w", value),
@@ -189,16 +353,121 @@ fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
 }
 
 fn parse_grid_cols(value: &str) -> Option<u16> {
-    let value = value.trim();
-    // repeat(12, minmax(0, 1fr)) / repeat(12, 1fr)
-    if let Some(rest) = value.strip_prefix("repeat(") {
-        let n = rest.split(',').next()?.trim().parse().ok()?;
-        return Some(n);
+    parse_grid_tracks(value).map(|t| t.len() as u16)
+}
+
+fn grid_tracks_need_flex(tracks: &[GridTrack]) -> bool {
+    if tracks.is_empty() {
+        return false;
     }
-    // count simple tracks: "1fr 1fr 1fr"
-    let parts: Vec<_> = value.split_whitespace().collect();
-    if parts.len() >= 2 {
-        return u16::try_from(parts.len()).ok();
+    // Uniform equal columns stay on GPUI `grid_cols`; mixed auto/minmax/fr need flex.
+    !tracks.iter().all(|t| t == &tracks[0])
+}
+
+fn parse_grid_tracks(value: &str) -> Option<Vec<GridTrack>> {
+    let value = value.trim();
+    // Sole `repeat(N, …)` of equal flex tracks → GPUI `grid_cols(N)`.
+    if let Some(rest) = value.strip_prefix("repeat(")
+        && !rest.contains("minmax(")
+        && !rest[..rest.find(')')?].contains("rem")
+        && !rest[..rest.find(')')?].contains("px")
+    {
+        let n: u16 = rest.split(',').next()?.trim().parse().ok()?;
+        return Some(vec![GridTrack::Flex; n as usize]);
+    }
+    let mut tracks = Vec::new();
+    let mut rest = value;
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(after) = rest.strip_prefix("repeat(") {
+            let end = find_matching_paren(after)?;
+            let inner = after[..end].trim();
+            let (n_raw, track_raw) = inner.split_once(',')?;
+            let n: usize = n_raw.trim().parse().ok()?;
+            let one = parse_grid_tracks(track_raw.trim())?;
+            if one.len() != 1 {
+                return None;
+            }
+            tracks.extend(std::iter::repeat_n(one[0], n));
+            rest = after[end + 1..].trim_start();
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("minmax(") {
+            let end = find_matching_paren(after)?;
+            let inner = after[..end].trim();
+            let (a, b) = inner.split_once(',')?;
+            tracks.push(parse_minmax_track(a.trim(), b.trim())?);
+            rest = after[end + 1..].trim_start();
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("fit-content(") {
+            let end = find_matching_paren(after)?;
+            tracks.push(GridTrack::Auto);
+            rest = after[end + 1..].trim_start();
+            continue;
+        }
+        let track_end = rest
+            .find(|c: char| c.is_ascii_whitespace())
+            .unwrap_or(rest.len());
+        let tok = rest[..track_end].trim();
+        tracks.push(parse_simple_track(tok)?);
+        rest = rest[track_end..].trim_start();
+    }
+    (!tracks.is_empty()).then_some(tracks)
+}
+
+fn parse_minmax_track(min: &str, max: &str) -> Option<GridTrack> {
+    if max == "1fr" || max.ends_with("fr") {
+        return Some(GridTrack::Flex);
+    }
+    if max == "auto" || max == "max-content" {
+        let min_px = parse_track_px(min).unwrap_or(0.0);
+        // Prefer a readable fixed column when max is content-sized.
+        let max_px = parse_track_px(min).unwrap_or(min_px).max(min_px);
+        return Some(GridTrack::Fixed { min_px, max_px });
+    }
+    let min_px = parse_track_px(min).unwrap_or(0.0);
+    let max_px = parse_track_px(max)?;
+    Some(GridTrack::Fixed { min_px, max_px })
+}
+
+fn parse_simple_track(tok: &str) -> Option<GridTrack> {
+    match tok {
+        "auto" | "min-content" | "max-content" => Some(GridTrack::Auto),
+        t if t.ends_with("fr") => Some(GridTrack::Flex),
+        t => {
+            let px = parse_track_px(t)?;
+            Some(GridTrack::Fixed {
+                min_px: px,
+                max_px: px,
+            })
+        }
+    }
+}
+
+fn parse_track_px(value: &str) -> Option<f32> {
+    if value == "0" {
+        return Some(0.0);
+    }
+    parse_px(value)
+}
+
+fn find_matching_paren(s: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
     }
     None
 }
@@ -376,6 +645,27 @@ mod tests {
     }
 
     #[test]
+    fn flex_column_does_not_force_row_from_display_flex() {
+        let decls = [
+            GpuiDecl {
+                property: "display".into(),
+                value: "flex".into(),
+            },
+            GpuiDecl {
+                property: "flex-direction".into(),
+                value: "column".into(),
+            },
+        ];
+        let refs: Vec<&GpuiDecl> = decls.iter().collect();
+        let src = style_chain_from_decls(&refs).to_string();
+        assert!(
+            !src.contains("flex_row"),
+            "column flex must not emit flex_row: {src}"
+        );
+        assert!(src.contains("flex_col"), "{src}");
+    }
+
+    #[test]
     fn maps_layout_paint_and_text_decls() {
         let decls = [
             ("display", "flex"),
@@ -516,6 +806,47 @@ mod tests {
     fn rem_lengths_map_to_px() {
         assert_eq!(parse_px("0.5rem"), Some(8.0));
         assert_eq!(parse_px("1rem"), Some(16.0));
+    }
+
+    #[test]
+    fn parse_grid_cols_counts_minmax_tracks() {
+        assert_eq!(
+            parse_grid_cols("auto minmax(9rem, 14rem) minmax(0, 1fr) auto"),
+            Some(4)
+        );
+        assert_eq!(parse_grid_cols("auto minmax(0, 1fr)"), Some(2));
+        assert_eq!(parse_grid_cols("repeat(12, minmax(0, 1fr))"), Some(12));
+    }
+
+    #[test]
+    fn mixed_grid_tracks_emulate_flex_row() {
+        let tracks =
+            parse_grid_tracks("auto minmax(9rem, 14rem) minmax(0, 1fr) auto").expect("tracks");
+        assert!(grid_tracks_need_flex(&tracks));
+        assert_eq!(tracks[0], GridTrack::Auto);
+        assert_eq!(
+            tracks[1],
+            GridTrack::Fixed {
+                min_px: 144.0,
+                max_px: 224.0
+            }
+        );
+        assert_eq!(tracks[2], GridTrack::Flex);
+        assert_eq!(tracks[3], GridTrack::Auto);
+        let mixed_repeat =
+            parse_grid_tracks("minmax(12rem, 1fr) repeat(6, 4rem)").expect("mixed repeat");
+        assert_eq!(mixed_repeat.len(), 7);
+        assert_eq!(mixed_repeat[0], GridTrack::Flex);
+        assert_eq!(
+            mixed_repeat[1],
+            GridTrack::Fixed {
+                min_px: 64.0,
+                max_px: 64.0
+            }
+        );
+
+        let equal = parse_grid_tracks("repeat(12, minmax(0, 1fr))").expect("eq");
+        assert!(!grid_tracks_need_flex(&equal));
     }
 
     #[test]

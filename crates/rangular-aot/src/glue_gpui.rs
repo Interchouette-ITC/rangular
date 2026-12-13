@@ -1,7 +1,8 @@
 //! GPUI host handle for AOT-generated native views.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -42,6 +43,8 @@ pub struct GpuiHost<H: Host> {
     entity_id: Rc<Cell<Option<u64>>>,
     /// Text fields marked for replace-all on the next edit (click / Ctrl+A).
     text_replace: Rc<RefCell<HashSet<String>>>,
+    /// Last `src` seen per img key for simulated `(load)` / `(error)`.
+    img_lifecycle_src: Rc<RefCell<HashMap<String, String>>>,
 }
 
 impl<H: Host> Clone for GpuiHost<H> {
@@ -52,6 +55,7 @@ impl<H: Host> Clone for GpuiHost<H> {
             event: Rc::clone(&self.event),
             entity_id: Rc::clone(&self.entity_id),
             text_replace: Rc::clone(&self.text_replace),
+            img_lifecycle_src: Rc::clone(&self.img_lifecycle_src),
         }
     }
 }
@@ -72,6 +76,7 @@ impl<H: Host> GpuiHost<H> {
             event: Rc::new(RefCell::new(Value::Unit)),
             entity_id: Rc::new(Cell::new(None)),
             text_replace: Rc::new(RefCell::new(HashSet::new())),
+            img_lifecycle_src: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
@@ -95,6 +100,34 @@ impl<H: Host> GpuiHost<H> {
     #[must_use]
     pub fn take_text_replace(&self, binding: &str) -> bool {
         self.text_replace.borrow_mut().remove(binding)
+    }
+
+    /// Simulate DOM `(load)` / `(error)` when an `<img [src]>` changes.
+    ///
+    /// GPUI has no media load callbacks; resolve filesystem / http(s) `src` and
+    /// fire the matching handler once per `(key, src)` pair.
+    pub fn emit_img_lifecycle_scoped(
+        &self,
+        key: &str,
+        src: &str,
+        load: Option<(&str, &Expr)>,
+        error: Option<(&str, &Expr)>,
+        loop_scope: LoopScope<'_>,
+    ) {
+        {
+            let mut last = self.img_lifecycle_src.borrow_mut();
+            if last.get(key).map(String::as_str) == Some(src) {
+                return;
+            }
+            last.insert(key.to_owned(), src.to_owned());
+        }
+        if img_src_resolves(src) {
+            if let Some((name, expr)) = load {
+                self.emit_native_event_call_scoped(name, expr, "load", String::new(), loop_scope);
+            }
+        } else if let Some((name, expr)) = error {
+            self.emit_native_event_call_scoped(name, expr, "error", String::new(), loop_scope);
+        }
     }
 
     /// Evaluates `expr` and returns whether the value is truthy.
@@ -305,6 +338,17 @@ fn call_args_scoped<H: Host>(
             .collect(),
         _ => Vec::new(),
     }
+}
+
+fn img_src_resolves(src: &str) -> bool {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return true;
+    }
+    Path::new(trimmed).is_file()
 }
 
 fn value_display(value: &Value) -> String {

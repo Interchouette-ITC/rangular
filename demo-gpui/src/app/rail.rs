@@ -1,9 +1,9 @@
 //! Floating CODE rail (toggle strip + expandable source panel).
 
-use gpui::{div, prelude::*, px, rgb, Context, IntoElement, SharedString};
+use gpui::{div, hsla, prelude::*, px, rgb, BoxShadow, Context, IntoElement, SharedString};
 
 use crate::assets::{RAIL_PANEL_W, RAIL_STRIP_W};
-use crate::showcase::{ShowcaseFile, file_extension, file_stem, source_for};
+use crate::showcase::{file_extension, file_stem, source_for, ShowcaseFile};
 use crate::theme;
 
 use super::DemoRoot;
@@ -35,19 +35,24 @@ impl DemoRoot {
             }))
             .child(
                 div()
-                    .text_size(px(18.))
+                    .text_size(px(14.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(theme::TEXT_MUTED))
                     .child(if expanded { "›" } else { "‹" }),
             )
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(px(9.))
                     .text_color(rgb(theme::LIVE_DOT))
                     .child("●"),
             )
+            // Straight C→E (GPUI has no CSS writing-mode / rotate for vertical-rl).
             .child(
                 div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(0.))
                     .text_size(px(11.))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(rgb(theme::TEXT_MUTED))
@@ -126,6 +131,13 @@ impl DemoRoot {
             .border_1()
             .border_color(theme::showcase_border())
             .bg(theme::showcase_glass())
+            // Leptos: `box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45)`.
+            .shadow(vec![BoxShadow::new(
+                px(0.),
+                px(18.),
+                hsla(0., 0., 0., 0.45),
+            )
+            .blur_radius(px(50.))])
             .occlude()
             .child(
                 div()
@@ -176,10 +188,13 @@ impl DemoRoot {
                     .id("rail-code-scroll")
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_3()
-                    .py_3()
+                    .px(px(10.))
+                    .pt(px(14.))
+                    .pb(px(8.))
                     .font_family(SharedString::from("monospace"))
+                    // Leptos `--showcase-code-size: 0.8125rem` + line-height 1.55.
                     .text_size(px(13.))
+                    .line_height(px(20.))
                     .text_color(rgb(theme::TEXT))
                     .child(code_text),
             )
@@ -188,8 +203,8 @@ impl DemoRoot {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_3()
-                    .py_2()
+                    .px(px(14.))
+                    .py(px(8.))
                     .border_t_1()
                     .border_color(theme::showcase_border())
                     .child(

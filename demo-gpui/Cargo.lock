@@ -5655,6 +5655,8 @@ version = "1.1.0"
 dependencies = [
  "gpui-kit",
  "rangular",
+ "raw-window-handle",
+ "x11rb",
 ]
 
 [[package]]

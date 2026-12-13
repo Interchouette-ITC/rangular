@@ -1,10 +1,16 @@
 use gpui::prelude::*;
 use rangular::host::{EventPayload, Host, HostError, Value};
 
+use crate::assets::LOGO_PATH;
+
 include!(concat!(env!("OUT_DIR"), "/rangular/event_payload_view.rs"));
 
-const LOGO_SRC: &str = "/logo-256.png";
-const BROKEN_SRC: &str = "/missing.png";
+// Filesystem paths: GPUI `img` does not serve Trunk `/…` URLs.
+const LOGO_SRC: &str = LOGO_PATH;
+const BROKEN_SRC: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../docs/assets/missing-rangular.png"
+);
 
 pub struct EventPayloadHost {
     pub draft: String,

@@ -27,6 +27,10 @@
   }
 
   li {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.25rem;
     margin: 0;
     padding: 0.28rem 0.45rem;
     border-radius: 0.3rem;
@@ -35,22 +39,42 @@
   }
 }
 
-/* Demo panel polish */
+/* Demo panel polish: grid rows so GPUI and DOM share column widths. */
 .item-list__implicit {
-  width: max-content;
-  min-width: 100%;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
   margin-top: 0.65rem;
-  border-collapse: collapse;
   font-size: 0.75rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+.item-list__implicit thead,
+.item-list__implicit tbody {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.item-list__implicit tr {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) repeat(6, 4rem);
+  width: 100%;
+  min-width: 0;
+  align-items: stretch;
+}
+
 .item-list__implicit th,
 .item-list__implicit td {
+  min-width: 0;
   padding: 0.25rem 0.45rem;
   border: 1px solid var(--app-border, #434651);
   text-align: left;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .item-list__implicit th {
@@ -61,10 +85,4 @@
 
 .item-list__implicit td {
   color: var(--app-section-header-text, #e8e8e8);
-}
-
-.item-list__implicit td:first-child {
-  max-width: 12rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }

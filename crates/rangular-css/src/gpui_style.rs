@@ -24,6 +24,8 @@ pub enum GpuiTarget {
     Host,
     Tag(String),
     Class(String),
+    /// `input[type="..."]` (after best-effort flatten of a descendant selector).
+    InputType(String),
     /// `.subject:has(.child)` - subject styles when a descendant toggles `child`.
     Has {
         subject_class: String,
@@ -60,6 +62,18 @@ impl GpuiStyleSheet {
     /// source order, so later / more-specific declarations win when emitted as a chain.
     #[must_use]
     pub fn decls_for(&self, tag: &str, classes: &[&str], as_host: bool) -> Vec<&GpuiDecl> {
+        self.decls_for_element(tag, classes, as_host, None)
+    }
+
+    /// Like [`decls_for`], with optional `input type="..."` for typed input rules.
+    #[must_use]
+    pub fn decls_for_element(
+        &self,
+        tag: &str,
+        classes: &[&str],
+        as_host: bool,
+        input_type: Option<&str>,
+    ) -> Vec<&GpuiDecl> {
         let mut matched: Vec<(u8, usize, &GpuiDecl)> = Vec::new();
         for (source_idx, rule) in self.rules.iter().enumerate() {
             if rule.pseudo != GpuiPseudo::None {
@@ -67,9 +81,15 @@ impl GpuiStyleSheet {
             }
             let specificity = match &rule.target {
                 GpuiTarget::Host if as_host => 0u8,
+                // Bare `input` rules still apply; [`GpuiTarget::InputType`] wins on conflicts.
                 GpuiTarget::Tag(t) if t.eq_ignore_ascii_case(tag) => 1,
                 GpuiTarget::Class(c) if classes.contains(&c.as_str()) => 2,
-                GpuiTarget::Has { .. } => continue,
+                GpuiTarget::InputType(ty)
+                    if tag.eq_ignore_ascii_case("input") && input_type == Some(ty.as_str()) =>
+                {
+                    3
+                }
+                GpuiTarget::Has { .. } | GpuiTarget::InputType(_) => continue,
                 _ => continue,
             };
             for decl in &rule.decls {
@@ -157,30 +177,38 @@ fn parse_flat_css_to_gpui_with(css: &str, lenient: bool) -> GpuiStyleSheet {
     let mut rest = css.as_str();
     while let Some((selector, body, next)) = next_rule(rest) {
         rest = next;
-        let parsed = if lenient {
-            parse_selector_lenient(selector)
+        let (decls, mut issues) = parse_decls(body);
+        if lenient {
+            let _ = &issues;
         } else {
-            parse_selector(selector)
-        };
-        match parsed {
-            Ok((target, pseudo)) => {
-                let (decls, mut issues) = parse_decls(body);
-                if lenient {
-                    let _ = issues;
-                } else {
-                    sheet.issues.append(&mut issues);
-                }
-                if !decls.is_empty() {
+            sheet.issues.append(&mut issues);
+        }
+        if decls.is_empty() {
+            continue;
+        }
+        // Comma groups share decls (e.g. `.wrap th, .wrap td { … }`).
+        for group in selector.split(',') {
+            let group = group.trim();
+            if group.is_empty() {
+                continue;
+            }
+            let parsed = if lenient {
+                parse_selector_lenient(group)
+            } else {
+                parse_selector(group)
+            };
+            match parsed {
+                Ok((target, pseudo)) => {
                     sheet.rules.push(GpuiRule {
                         target,
                         pseudo,
-                        decls,
+                        decls: decls.clone(),
                     });
                 }
-            }
-            Err(issue) => {
-                if !lenient {
-                    sheet.issues.push(issue);
+                Err(issue) => {
+                    if !lenient {
+                        sheet.issues.push(issue);
+                    }
                 }
             }
         }
@@ -356,8 +384,32 @@ fn parse_selector_lenient(selector: &str) -> Result<(GpuiTarget, GpuiPseudo), Cs
         .filter(|p| !p.is_empty())
         .next_back()
         .unwrap_or(first_group);
+    if let Some(typed) = parse_input_type_selector(last) {
+        return Ok(typed);
+    }
     let stripped = strip_attr_selectors(last);
     parse_selector(&stripped)
+}
+
+/// `input[type="text"]` / `input[type=checkbox]` → [`GpuiTarget::InputType`].
+fn parse_input_type_selector(selector: &str) -> Option<(GpuiTarget, GpuiPseudo)> {
+    let selector = selector.trim();
+    let rest = selector.strip_prefix("input[")?;
+    let rest = rest.strip_suffix(']')?;
+    let rest = rest.trim();
+    let (key, value) = rest.split_once('=')?;
+    if key.trim() != "type" {
+        return None;
+    }
+    let value = value.trim().trim_matches('"').trim_matches('\'').trim();
+    if value.is_empty()
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    Some((GpuiTarget::InputType(value.to_owned()), GpuiPseudo::None))
 }
 
 fn strip_attr_selectors(selector: &str) -> String {
@@ -640,6 +692,34 @@ mod tests {
     }
 
     #[test]
+    fn comma_selector_applies_decls_to_each_group() {
+        let sheet = compile_scss_to_gpui_best_effort(
+            r"
+            .item-list__implicit th,
+            .item-list__implicit td {
+              padding: 0.25rem 0.45rem;
+              border: 1px solid #434651;
+            }
+            ",
+        );
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let th = sheet.decls_for("th", &[], false);
+        let td = sheet.decls_for("td", &[], false);
+        assert!(
+            th.iter().any(|d| d.property == "padding"),
+            "th missing padding: {th:?}"
+        );
+        assert!(
+            td.iter().any(|d| d.property == "padding"),
+            "td missing padding (comma group dropped): {td:?}"
+        );
+        assert!(
+            td.iter().any(|d| d.property == "border"),
+            "td missing border: {td:?}"
+        );
+    }
+
+    #[test]
     fn best_effort_flattens_descendants_and_resolves_app_vars() {
         let sheet = compile_scss_to_gpui_best_effort(
             r"
@@ -672,6 +752,33 @@ mod tests {
         assert!(out.contains("#d1d4dc"), "{out}");
         assert!(out.contains("#434651"), "{out}");
         assert!(!out.contains("var("), "{out}");
+    }
+
+    #[test]
+    fn parses_input_type_selector() {
+        let sheet = compile_scss_to_gpui_best_effort(
+            r"
+            .wrap input[type='text'] { width: 100%; }
+            .wrap input[type='checkbox'] { width: 1rem; }
+            ",
+        );
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let text = sheet.decls_for_element("input", &[], false, Some("text"));
+        assert!(
+            text.iter().any(|d| d.property == "width" && d.value == "100%"),
+            "{text:?}"
+        );
+        let check = sheet.decls_for_element("input", &[], false, Some("checkbox"));
+        assert!(
+            check
+                .iter()
+                .any(|d| d.property == "width" && d.value == "1rem"),
+            "{check:?}"
+        );
+        assert!(
+            !text.iter().any(|d| d.value == "1rem"),
+            "text must not get checkbox width: {text:?}"
+        );
     }
 
     #[test]

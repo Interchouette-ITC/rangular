@@ -210,8 +210,8 @@ impl DemoRoot {
 }
 
 fn layout_shell_projected_body() -> AnyElement {
+    // Match leptos `<p>`: inherit `.layout-shell__stage` muted color from SCSS.
     gpui::div()
-        .text_color(rgb(theme::TEXT))
         .child("Projected panel body via rg-content")
         .into_any_element()
 }

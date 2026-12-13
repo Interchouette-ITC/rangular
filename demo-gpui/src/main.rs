@@ -13,6 +13,9 @@ mod nav;
 mod showcase;
 mod theme;
 
+#[cfg(target_os = "linux")]
+mod window_x11;
+
 fn main() {
     app::root::run();
 }

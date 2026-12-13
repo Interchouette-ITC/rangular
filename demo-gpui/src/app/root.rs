@@ -95,7 +95,7 @@ impl DemoRoot {
             let _ = picker;
         })
         .detach();
-        let asset_icon = GpuiHost::new(AssetIconHost::default());
+        let asset_icon = GpuiHost::new(AssetIconHost::new(Rc::clone(&accent)));
         let layout_shell = GpuiHost::new(LayoutShellHost::new());
         let named_slots_host = GpuiHost::new(EmptyHost);
         let io_parent = GpuiHost::new(IoParentHost::new());
@@ -299,10 +299,11 @@ pub fn run() {
         .run(|cx: &mut App| {
             gpui::init(cx);
             cx.bind_keys([KeyBinding::new("m", ToggleMute, None)]);
-            let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
+            // Restore size for un-maximize; Linux still needs EWMH maximize (see window_x11).
+            let restore = Bounds::centered(None, size(px(1280.), px(860.)), cx);
             gpui::open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_bounds: Some(WindowBounds::Maximized(restore)),
                     titlebar: Some(gpui::TitlebarOptions {
                         title: Some("rangular demo".into()),
                         ..Default::default()
@@ -310,7 +311,15 @@ pub fn run() {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| DemoRoot::new(window, cx)),
+                |window, cx| {
+                    #[cfg(target_os = "linux")]
+                    crate::window_x11::maximize_on_open(window);
+                    #[cfg(not(target_os = "linux"))]
+                    if !window.is_maximized() {
+                        window.zoom_window();
+                    }
+                    cx.new(|cx| DemoRoot::new(window, cx))
+                },
             )
             .detach_and_log_err(cx);
             cx.activate(true);

@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::prelude::*;
 use rangular::host::{Host, HostError, Value};
 
@@ -10,16 +13,18 @@ pub struct AssetIconHost {
     pub letter: String,
     pub letter_fallback: bool,
     pub size: String,
+    accent: Rc<RefCell<String>>,
     fallback_letter: &'static str,
 }
 
-impl Default for AssetIconHost {
-    fn default() -> Self {
+impl AssetIconHost {
+    pub fn new(accent: Rc<RefCell<String>>) -> Self {
         Self {
             src: String::new(),
             letter: String::from(CRAB),
             letter_fallback: true,
             size: String::from("md"),
+            accent,
             fallback_letter: CRAB,
         }
     }
@@ -32,6 +37,7 @@ impl Host for AssetIconHost {
             "letter" => Some(Value::Str(self.letter.clone())),
             "letterFallback" => Some(Value::Bool(self.letter_fallback)),
             "size" => Some(Value::Str(self.size.clone())),
+            "accent" => Some(Value::Str(self.accent.borrow().clone())),
             _ => None,
         }
     }

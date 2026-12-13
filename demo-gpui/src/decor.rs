@@ -82,8 +82,9 @@ pub fn demo_decor(seed: &str) -> impl IntoElement {
                 el.mt(px(bob))
             },
         );
+        // No `.id()`: leptos decor uses pointer-events: none; GPUI ids create hitboxes
+        // that steal clicks from panel buttons (Go / break / Generate).
         div()
-            .id(format!("decor-crab-{index}"))
             .absolute()
             .opacity(0.75)
             .child(glyph)
@@ -118,7 +119,6 @@ pub fn demo_decor(seed: &str) -> impl IntoElement {
                 },
             );
         div()
-            .id(format!("decor-mark-{index}"))
             .absolute()
             .child(logo)
             .with_animation(

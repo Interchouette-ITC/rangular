@@ -14,7 +14,9 @@ use rangular_parser::{
 use crate::error::{AotIssue, EmitResult, EmitTokens};
 use crate::expr_quote::expr_tokens;
 use crate::gpui_style_emit::{
-    style_chain_for_reporting, style_chain_from_decls, z_index_priority,
+    GridTrack, style_chain_for_element_with_tracks, style_chain_for_reporting,
+    style_chain_from_decls, style_font_size_px, style_has_padding, width_is_full,
+    wrap_child_for_track, z_index_priority,
 };
 
 struct Scope<'src> {
@@ -453,7 +455,6 @@ fn lower_element(
     }
 
     let tag = el.tag.as_str();
-    let child_attach = lower_child_attach(&el.children, issues, scope, templates, hoist, ctx);
     let classes = static_classes(&el.attrs);
     let class_refs: Vec<&str> = classes.iter().map(String::as_str).collect();
     let input_type = static_attr_value(&el.attrs, "type").unwrap_or("text");
@@ -462,30 +463,122 @@ fn lower_element(
     let is_color_input = tag == "input" && input_type == "color";
     let is_text_input = tag == "input" && !is_checkbox && !is_color_input;
     let is_img = tag == "img";
+    let (style_tokens_pre, flex_tracks) = style_chain_for_element_with_tracks(
+        ctx.styles,
+        tag,
+        &class_refs,
+        as_host,
+        (tag == "input").then_some(input_type),
+    );
+    let child_attach = lower_child_attach(
+        &el.children,
+        issues,
+        scope,
+        templates,
+        hoist,
+        ctx,
+        flex_tracks.as_deref(),
+    );
+
+    let load_event = event_attr(&el.attrs, "load");
+    let error_event = event_attr(&el.attrs, "error");
+    let img_lifecycle = is_img && (load_event.is_some() || error_event.is_some());
+    let mut img_element_id: Option<String> = None;
 
     let mut chain = if is_img {
-        bound_prop_expr(&el.attrs, "src").map_or_else(
+        let src_eval = bound_prop_expr(&el.attrs, "src").map_or_else(
             || {
                 static_attr_value(&el.attrs, "src").map_or_else(
-                    || quote! { gpui::div().flex().flex_col() },
+                    || quote! { String::new() },
                     |src| {
                         let lit = Literal::string(src);
-                        quote! { gpui::img(#lit) }
+                        quote! { #lit.to_owned() }
                     },
                 )
             },
             |src_expr| {
                 let ex = hoist.hoist_expr(src_expr);
                 let loop_scope = scope_loop(scope);
-                quote! { gpui::img(host.prop_str_scoped(&#ex, #loop_scope)) }
+                quote! { host.prop_str_scoped(&#ex, #loop_scope) }
             },
-        )
+        );
+        if img_lifecycle {
+            let n = hoist.next_element_id_index();
+            let id = format!("rangular-img-{n}");
+            img_element_id = Some(id.clone());
+            let key_lit = Literal::string(&id);
+            let loop_scope = scope_loop(scope);
+            let load_arg = load_event.map_or_else(
+                || quote! { None },
+                |expr| {
+                    let name = Literal::string(&event_handler_name(expr));
+                    let ex = hoist.hoist_expr(expr);
+                    quote! { Some((#name, &#ex)) }
+                },
+            );
+            let error_arg = error_event.map_or_else(
+                || quote! { None },
+                |expr| {
+                    let name = Literal::string(&event_handler_name(expr));
+                    let ex = hoist.hoist_expr(expr);
+                    quote! { Some((#name, &#ex)) }
+                },
+            );
+            quote! {
+                {
+                    let __rangular_img_src = #src_eval;
+                    host.emit_img_lifecycle_scoped(
+                        #key_lit,
+                        __rangular_img_src.as_str(),
+                        #load_arg,
+                        #error_arg,
+                        #loop_scope,
+                    );
+                    // `img(String)` is Embedded/URI; file paths need PathBuf (decor/hero).
+                    if __rangular_img_src.starts_with("http://")
+                        || __rangular_img_src.starts_with("https://")
+                    {
+                        gpui::img(__rangular_img_src)
+                    } else {
+                        gpui::img(std::path::PathBuf::from(__rangular_img_src))
+                    }
+                }
+            }
+        } else if static_attr_value(&el.attrs, "src").is_none()
+            && bound_prop_expr(&el.attrs, "src").is_none()
+        {
+            quote! { gpui::div().flex().flex_col() }
+        } else {
+            quote! {
+                {
+                    let __rangular_img_src = #src_eval;
+                    if __rangular_img_src.starts_with("http://")
+                        || __rangular_img_src.starts_with("https://")
+                    {
+                        gpui::img(__rangular_img_src)
+                    } else {
+                        gpui::img(std::path::PathBuf::from(__rangular_img_src))
+                    }
+                }
+            }
+        }
     } else {
         let mut chain = quote! { gpui::div() };
         chain = quote! { #chain.flex().flex_col() };
         match tag {
+            "tr" => {
+                chain = quote! {
+                    #chain
+                        .flex_row()
+                        .w_full()
+                };
+            }
+            "th" | "td" => {
+                chain = quote! { #chain.flex_shrink_0() };
+            }
             "button" => {
                 // Baseline only; panel SCSS (e.g. seed-bar `.btn` 6px/12px) overrides.
+                // occlude: own the hitbox so decor layers cannot steal clicks.
                 chain = quote! {
                     #chain
                         .flex_row()
@@ -493,6 +586,7 @@ fn lower_element(
                         .justify_center()
                         .border_1()
                         .cursor_pointer()
+                        .occlude()
                 };
             }
             "input" if is_color_input => {
@@ -505,27 +599,66 @@ fn lower_element(
                         .cursor_pointer()
                 };
             }
-            "input" => {
-                // Fixed box + clip: host text must not grow the field (DOM input clips).
-                chain = quote! {
-                    #chain
-                        .flex_row()
-                        .items_center()
-                        .border_1()
-                        .px_2()
-                        .py_1()
-                        .w(gpui::px(224.))
-                        .min_w(gpui::px(0.))
-                        .max_w(gpui::px(224.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
+            "input" if is_text_input => {
+                // Fixed box when SCSS has no width; otherwise fill the track (e.g. two-way).
+                let fill = width_is_full(ctx.styles, tag, &class_refs, as_host, Some(input_type));
+                // Skip baseline pad when SCSS sets padding (otherwise py_1 stacks under SCSS py).
+                let pad = if style_has_padding(
+                    ctx.styles,
+                    tag,
+                    &class_refs,
+                    as_host,
+                    Some(input_type),
+                ) {
+                    quote! {}
+                } else {
+                    quote! { .px_2().py_1() }
+                };
+                // Browser `line-height: normal` ≈ 1.45× font-size (use px; rems are window rem).
+                let font_px = style_font_size_px(
+                    ctx.styles,
+                    tag,
+                    &class_refs,
+                    as_host,
+                    Some(input_type),
+                )
+                .unwrap_or(14.0);
+                // One decimal (browser normal ≈ 20.3px at 14px).
+                let line_px = (font_px * 1.45 * 10.0).round() / 10.0;
+                chain = if fill {
+                    quote! {
+                        #chain
+                            .flex_row()
+                            .items_center()
+                            .border_1()
+                            #pad
+                            .w_full()
+                            .min_w(gpui::px(0.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .line_height(gpui::px(#line_px))
+                    }
+                } else {
+                    quote! {
+                        #chain
+                            .flex_row()
+                            .items_center()
+                            .border_1()
+                            #pad
+                            .w(gpui::px(224.))
+                            .min_w(gpui::px(0.))
+                            .max_w(gpui::px(224.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .line_height(gpui::px(#line_px))
+                    }
                 };
             }
             _ => {}
         }
         chain
     };
-    let style_tokens = style_chain_for_reporting(ctx.styles, tag, &class_refs, as_host);
+    let style_tokens = style_tokens_pre;
     chain = quote! { #chain #style_tokens };
     let loop_scope_styles = scope_loop(scope);
     if let Some(sheet) = ctx.styles {
@@ -562,7 +695,10 @@ fn lower_element(
             is_img,
         },
     );
-    if needs_id {
+    if let Some(ref img_id) = img_element_id {
+        let id_lit = Literal::string(img_id);
+        chain = quote! { #chain.id(#id_lit) };
+    } else if needs_id {
         // Prefer the template HTML id (e.g. demo-seed-input) so GPUI element state /
         // focus handles stay unique across panels that each emit rangular-input-0.
         if let Some(html_id) = static_attr_value(&el.attrs, "id") {
@@ -673,6 +809,16 @@ fn click_handler_tokens(
     let ex_capture = capture_hoisted_expr(ex, scope);
     let host_capture = capture_host_for_handler(scope);
     let notify = notify_bound(&quote! { __rangular_host_ev });
+    let value_tokens = if event_name == "click" {
+        quote! {
+            {
+                let __p = _ev.position();
+                format!("{},{}", f32::from(__p.x) as i32, f32::from(__p.y) as i32)
+            }
+        }
+    } else {
+        event_value.clone()
+    };
     quote! {
         .on_click({
             let __rangular_host_ev = #host_capture;
@@ -681,11 +827,12 @@ fn click_handler_tokens(
             #disabled_clone
             move |_ev, _window, cx| {
                 #disabled_guard
+                let __rangular_event_value = #value_tokens;
                 __rangular_host_ev.emit_native_event_call_scoped(
                     #handler,
                     &__rangular_ex,
                     #event_name,
-                    #event_value,
+                    __rangular_event_value,
                     #event_scope,
                 );
                 #notify
@@ -952,8 +1099,11 @@ fn lower_element_attrs(
                             &empty_value,
                         ));
                     }
-                    "load" | "error" | "focus" => {
-                        // No DOM media/focus emit on GPUI; accept so templates compile.
+                    "load" | "error" => {
+                        // Wired on `<img>` via [`GpuiHost::emit_img_lifecycle_scoped`].
+                    }
+                    "focus" => {
+                        // No DOM focus emit on GPUI; accept so templates compile.
                     }
                     other => {
                         issues.push(AotIssue::error(
@@ -981,6 +1131,14 @@ fn lower_element_attrs(
                 let ex = hoist.hoist_expr(expr);
                 prop_tokens.extend(quote! {
                     .bg(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
+                        &host.prop_str_scoped(&#ex, #loop_scope),
+                    )))
+                });
+            }
+            Attr::Attribute { name, expr, .. } if name == "data-accent" => {
+                let ex = hoist.hoist_expr(expr);
+                prop_tokens.extend(quote! {
+                    .text_color(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
                         &host.prop_str_scoped(&#ex, #loop_scope),
                     )))
                 });
@@ -1031,13 +1189,25 @@ fn prop_binding_tokens(
         }
         "checked" => {
             let ex = hoist.hoist_expr(expr);
+            // Bordered square (closer to a native checkbox than emoji ☑/☐).
             quote! {
                 .child(
-                    if host.eval_bool_scoped(&#ex, #loop_scope) {
-                        "☑"
-                    } else {
-                        "☐"
-                    },
+                    gpui::div()
+                        .size(gpui::px(14.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .border_1()
+                        .border_color(gpui::rgb(0x0043_4651))
+                        .rounded(gpui::px(2.))
+                        .bg(gpui::rgb(0x002a_2e39))
+                        .child(
+                            if host.eval_bool_scoped(&#ex, #loop_scope) {
+                                "✓"
+                            } else {
+                                ""
+                            },
+                        ),
                 )
             }
         }
@@ -1129,6 +1299,9 @@ fn find_class_binding_expr<'a>(nodes: &'a [Node], class_name: &str) -> Option<&'
 
 /// Attach element children. `@for` is flattened with `.children(...)` so items
 /// participate in the parent's grid/flex (a wrapper `flex_col` would steal the layout).
+///
+/// When `flex_tracks` is set (mixed CSS grid template), each child is wrapped to
+/// approximate auto / minmax / 1fr columns under GPUI flex.
 fn lower_child_attach(
     nodes: &[Node],
     issues: &mut Vec<AotIssue>,
@@ -1136,8 +1309,10 @@ fn lower_child_attach(
     templates: &HashMap<String, Vec<Node>>,
     hoist: &mut HoistState,
     ctx: &LowerCtx<'_>,
+    flex_tracks: Option<&[GridTrack]>,
 ) -> TokenStream {
     let mut out = TokenStream::new();
+    let mut track_i = 0usize;
     for node in nodes {
         match node {
             Node::For(block) => {
@@ -1147,7 +1322,14 @@ fn lower_child_attach(
             }
             other => {
                 if let Some(part) = lower_node(other, issues, scope, templates, hoist, ctx, false) {
-                    out.extend(quote! { .child(#part) });
+                    let child = if let Some(tracks) = flex_tracks {
+                        let track = tracks.get(track_i).copied().unwrap_or(GridTrack::Flex);
+                        track_i = track_i.saturating_add(1);
+                        wrap_child_for_track(&track, part)
+                    } else {
+                        part
+                    };
+                    out.extend(quote! { .child(#child) });
                 }
             }
         }
@@ -1529,7 +1711,7 @@ mod tests {
         assert!(compact.contains("eval_bool_scoped"), "{}", out.code);
         assert!(compact.contains("prop_str_scoped"), "{}", out.code);
         assert!(
-            compact.contains("\"☑\"") || out.code.contains("☑"),
+            compact.contains("\"✓\"") || out.code.contains('✓'),
             "{}",
             out.code
         );
@@ -1683,6 +1865,31 @@ mod tests {
     }
 
     #[test]
+    fn img_load_error_emits_lifecycle_helper() {
+        let parsed = parse(
+            r#"<img [src]="iconSrc" (load)="onLoad($event)" (error)="onError($event)" />"#,
+            "img.html",
+        );
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "img_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("emit_img_lifecycle_scoped"),
+            "{}",
+            out.code
+        );
+        assert!(compact.contains("\"onLoad\""), "{}", out.code);
+        assert!(compact.contains("\"onError\""), "{}", out.code);
+        assert!(compact.contains("gpui::img"), "{}", out.code);
+        assert!(
+            compact.contains("PathBuf::from"),
+            "filesystem img src must use PathBuf: {}",
+            out.code
+        );
+    }
+
+    #[test]
     fn change_event_on_button_synthesizes_click() {
         let parsed = parse(
             r#"<button type="button" (change)="onChange()">x</button>"#,
@@ -1739,7 +1946,7 @@ mod tests {
         assert!(out.ok(), "{:?}", out.issues);
         assert!(out.code.contains("\"change\""), "{}", out.code);
         assert!(
-            out.code.contains("☑") || out.code.contains("☐"),
+            out.code.contains('✓') || out.code.contains("border_1"),
             "{}",
             out.code
         );
