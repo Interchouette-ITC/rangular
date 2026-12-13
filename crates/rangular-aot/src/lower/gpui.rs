@@ -256,16 +256,24 @@ fn template_uses_host(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Interpolation(_, _) | Node::For(_) | Node::If(_) => true,
         Node::Element(el) => {
-            el.attrs.iter().any(|attr| {
-                matches!(
-                    attr,
+            // Color inputs always emit `openColorPicker` against `host`.
+            let color_input = el.tag.eq_ignore_ascii_case("input")
+                && static_attr_value(&el.attrs, "type") == Some("color");
+            color_input
+                || el.attrs.iter().any(|attr| match attr {
                     Attr::Event { .. }
-                        | Attr::Output { .. }
-                        | Attr::Property { .. }
-                        | Attr::Input { .. }
-                        | Attr::Class { .. }
-                )
-            }) || template_uses_host(&el.children)
+                    | Attr::Output { .. }
+                    | Attr::Property { .. }
+                    | Attr::Input { .. }
+                    | Attr::Class { .. } => true,
+                    Attr::Attribute { name, .. }
+                        if name == "data-swatch" || name == "data-accent" =>
+                    {
+                        true
+                    }
+                    _ => false,
+                })
+                || template_uses_host(&el.children)
         }
         Node::NgTemplate(t) => template_uses_host(&t.body),
         Node::Projection(_) | Node::Doctype(_) | Node::Text(_, _) | Node::Comment(_, _) => false,
@@ -458,16 +466,25 @@ fn lower_element(
     let classes = static_classes(&el.attrs);
     let class_refs: Vec<&str> = classes.iter().map(String::as_str).collect();
     let input_type = static_attr_value(&el.attrs, "type").unwrap_or("text");
+    if tag.eq_ignore_ascii_case("input") && input_type == "password" {
+        issues.push(AotIssue::error(
+            "RANG411",
+            "GPUI backend does not map input type=password (unmasked) yet",
+        ));
+        return None;
+    }
     let kind = element_kind(tag, input_type);
     let is_text_input = matches!(kind, ElementKind::TextInput);
     let is_img = matches!(kind, ElementKind::Img);
-    let (style_tokens_pre, flex_tracks) = style_chain_for_element_with_tracks(
-        ctx.styles,
-        tag,
-        &class_refs,
-        as_host,
-        (tag == "input").then_some(input_type),
-    );
+    let input_ty = (tag == "input").then_some(input_type);
+    if let Some(sheet) = ctx.styles
+        && !sheet.lenient
+    {
+        let decls = sheet.decls_for_element(tag, &class_refs, as_host, input_ty);
+        crate::gpui_style_emit::report_unmapped_decls(&decls, issues);
+    }
+    let (style_tokens_pre, flex_tracks) =
+        style_chain_for_element_with_tracks(ctx.styles, tag, &class_refs, as_host, input_ty);
     let child_attach = lower_child_attach(
         &el.children,
         issues,
@@ -501,6 +518,7 @@ fn lower_element(
 
     let (needs_id, event_tokens, prop_tokens) =
         lower_element_attrs(&el.attrs, issues, scope, hoist, ctx, disabled_expr, kind);
+    // `.focusable()` requires a stateful element (`.id(...)`).
     chain = attach_element_id(
         chain,
         &el.attrs,
@@ -508,7 +526,7 @@ fn lower_element(
         scope,
         hoist,
         img_element_id.as_deref(),
-        needs_id,
+        needs_id || is_text_input,
     );
     if is_text_input {
         chain = quote! {
@@ -615,7 +633,13 @@ fn img_element_chain(
         let n = hoist.next_element_id_index();
         let id = format!("rangular-img-{n}");
         *img_element_id = Some(id.clone());
-        let key_lit = Literal::string(&id);
+        let key_expr = if scope.loop_item.is_some() {
+            let prefix = Literal::string(&id);
+            quote! { format!("{}-{}", #prefix, __rangular_index) }
+        } else {
+            let key_lit = Literal::string(&id);
+            quote! { #key_lit.to_owned() }
+        };
         let loop_scope = scope_loop(scope);
         let load_arg = load_event.map_or_else(
             || quote! { None },
@@ -636,8 +660,9 @@ fn img_element_chain(
         quote! {
             {
                 let __rangular_img_src = #src_eval;
+                let __rangular_img_key = #key_expr;
                 host.emit_img_lifecycle_scoped(
-                    #key_lit,
+                    __rangular_img_key.as_str(),
                     __rangular_img_src.as_str(),
                     #load_arg,
                     #error_arg,
@@ -1045,6 +1070,7 @@ fn lower_element_attrs(
         hoist,
         disabled_ex.as_ref(),
         &mut event_tokens,
+        issues,
     );
     let mut out = AttrBindOut {
         needs_id: false,
@@ -1090,6 +1116,7 @@ fn wire_kind_controls(
     hoist: &mut HoistState,
     disabled_ex: Option<&TokenStream>,
     event_tokens: &mut TokenStream,
+    issues: &mut Vec<AotIssue>,
 ) -> bool {
     let value_expr = bound_prop_expr(attrs, "value");
     let checked_expr = bound_prop_expr(attrs, "checked");
@@ -1101,6 +1128,14 @@ fn wire_kind_controls(
         && let (Some(value_expr), Some(handler_expr)) = (value_expr, input_event.or(change_event))
     {
         needs_id = true;
+        if let (Some(inp), Some(chg)) = (input_event, change_event)
+            && event_handler_name(inp) != event_handler_name(chg)
+        {
+            issues.push(AotIssue::error(
+                "RANG411",
+                "GPUI text input cannot wire both (input) and (change); use one event",
+            ));
+        }
         let handler = event_handler_name(handler_expr);
         let handler_ex = hoist.hoist_expr(handler_expr);
         let value_ex = hoist.hoist_expr(value_expr);
@@ -2414,5 +2449,56 @@ mod tests {
             &ctx,
             None,
         );
+
+        let pwd = parse(
+            r#"<input type="password" [(value)]="secret" />"#,
+            "pwd.html",
+        );
+        let out = emit_gpui(&pwd.template, "pwd_view");
+        assert!(!out.ok());
+        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+
+        let accent_only = parse(r#"<span [attr.data-accent]="accent">x</span>"#, "acc.html");
+        let out = emit_gpui(&accent_only.template, "acc_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("host:") && !out.code.contains("_host:"),
+            "{}",
+            out.code
+        );
+
+        let color_static = parse(r#"<input type="color" />"#, "color-static.html");
+        let out = emit_gpui(&color_static.template, "color_static_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("host:") && !out.code.contains("_host:"),
+            "{}",
+            out.code
+        );
+
+        let dual = parse(
+            r#"<input [(value)]="name" (change)="commit($event)" />"#,
+            "dual.html",
+        );
+        let out = emit_gpui(&dual.template, "dual_view");
+        assert!(!out.ok());
+        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+
+        let readonly = parse(r#"<input [value]="name" />"#, "ro.html");
+        let out = emit_gpui(&readonly.template, "ro_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains(".id(") && compact.contains("focusable()"),
+            "{}",
+            out.code
+        );
+
+        let contents = compile_scss_to_gpui("div { display: contents; }");
+        assert!(contents.ok(), "{:?}", contents.issues);
+        let parsed = parse("<div></div>", "contents.html");
+        let out = emit_gpui_with_styles(&parsed.template, "contents_view", Some(&contents));
+        assert!(!out.ok());
+        assert!(out.issues.iter().any(|i| i.code == "RANG324"));
     }
 }

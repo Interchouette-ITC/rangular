@@ -61,28 +61,24 @@ impl DemoRoot {
         } else {
             RAIL_STRIP_W + 32.
         };
+        // Hero + panels are direct scroll children so `bounds_for_item(ix + 1)`
+        // matches panel indices (child 0 = hero).
         div().flex().flex_col().flex_1().min_h_0().w_full().child(
-            div()
+            shell_styles::demo_main()
                 .id("demo-panels-scroll")
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
                 .track_scroll(&self.panels_scroll)
-                .flex()
-                .flex_col()
                 .items_center()
                 .pr(px(pad_right))
                 .pb_10()
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, _cx| {
                     this.sync_hover_at(event.position);
                 }))
-                .child(
-                    shell_styles::demo_main()
-                        .w_full()
-                        .child(self.hero(window, cx))
-                        .children(self.panel_cards(cx)),
-                ),
+                .child(self.hero(window, cx))
+                .children(self.panel_cards(cx)),
         )
     }
 }

@@ -78,7 +78,7 @@ gpui = { package = "gpui-kit", version = "0.13" }
 rangular = "1.1.0"
 
 [build-dependencies]
-rangular = { path = "../crates/rangular" } # or crates.io
+rangular-build = "1.1.0" # or path = "../crates/rangular-build"
 ```
 
 You do **not** need Leptos, `web-sys`, or Trunk for a GPUI-only app.
@@ -177,7 +177,7 @@ impl Host for MyHost {
 
 // In your GPUI entity constructor:
 let host = GpuiHost::new(MyHost::new());
-host.bind_entity_id(cx); // after cx.new(...)
+host.bind_entity_id(cx.entity_id().as_u64()); // after cx.new(...)
 ```
 
 - Use **`GpuiHost<H>`**, not `HostCell` (Leptos).

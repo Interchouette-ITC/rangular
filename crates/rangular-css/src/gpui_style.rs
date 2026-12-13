@@ -48,6 +48,8 @@ pub enum GpuiPseudo {
 pub struct GpuiStyleSheet {
     pub rules: Vec<GpuiRule>,
     pub issues: Vec<CssIssue>,
+    /// When true (best-effort sheets), AOT skips `RANG324` for unmapped declarations.
+    pub lenient: bool,
 }
 
 impl GpuiStyleSheet {
@@ -136,6 +138,7 @@ pub fn compile_scss_to_gpui(scss: &str) -> GpuiStyleSheet {
         Err(err) => GpuiStyleSheet {
             rules: Vec::new(),
             issues: vec![CssIssue::error("RANG301", format!("scss: {err}"))],
+            lenient: false,
         },
     }
 }
@@ -153,11 +156,13 @@ pub fn compile_scss_to_gpui_best_effort(scss: &str) -> GpuiStyleSheet {
             let css = substitute_app_css_vars(&css);
             let mut sheet = parse_flat_css_to_gpui_with(&css, true);
             sheet.issues.clear();
+            sheet.lenient = true;
             sheet
         }
         Err(err) => GpuiStyleSheet {
             rules: Vec::new(),
             issues: vec![CssIssue::error("RANG301", format!("scss: {err}"))],
+            lenient: true,
         },
     }
 }

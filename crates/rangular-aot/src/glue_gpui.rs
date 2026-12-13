@@ -121,6 +121,11 @@ impl<H: Host> GpuiHost<H> {
             }
             last.insert(key.to_owned(), src.to_owned());
         }
+        // http(s) cannot be verified without a decode callback; do not fake load/error.
+        let trimmed = src.trim();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            return;
+        }
         if img_src_resolves(src) {
             if let Some((name, expr)) = load {
                 self.emit_native_event_call_scoped(name, expr, "load", String::new(), loop_scope);
@@ -448,6 +453,7 @@ mod tests {
             callee: Box::new(Expr::Ident("onError".into())),
             args: Vec::new(),
         };
+        // http(s): recorded, but no fake load/error.
         host.emit_img_lifecycle_scoped(
             "k",
             "https://example.test/ok.png",
@@ -455,6 +461,7 @@ mod tests {
             Some(("onError", &error)),
             LoopScope::NONE,
         );
+        assert!(!host.eval_bool(&Expr::Ident("visible".into())));
         host.emit_img_lifecycle_scoped(
             "k",
             "https://example.test/ok.png",
@@ -469,6 +476,7 @@ mod tests {
             Some(("onError", &error)),
             LoopScope::NONE,
         );
+        assert!(host.eval_bool(&Expr::Ident("visible".into())));
         host.emit_img_lifecycle_scoped(
             "k3",
             "https://example.test/x.png",

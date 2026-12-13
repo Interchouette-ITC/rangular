@@ -6,7 +6,8 @@ use rangular_css::{GpuiDecl, GpuiStyleSheet};
 
 /// Build a fluent style token chain for `tag` using `sheet` (and optional host/class context).
 ///
-/// Declarations without a GPUI fluent mapping are skipped (no diagnostic).
+/// Unmapped declarations are skipped here; callers that need diagnostics use
+/// [`report_unmapped_decls`] (strict sheets) before emitting.
 #[must_use]
 pub fn style_chain_for_reporting(
     sheet: Option<&GpuiStyleSheet>,
@@ -212,6 +213,21 @@ fn parse_z_index(value: &str) -> Option<u32> {
     value.parse().ok()
 }
 
+/// Push `RANG324` for declarations with no GPUI fluent mapping (strict builds).
+pub fn report_unmapped_decls(decls: &[&GpuiDecl], issues: &mut Vec<crate::error::AotIssue>) {
+    for decl in decls {
+        if decl_tokens(decl).is_none() {
+            issues.push(crate::error::AotIssue::error(
+                "RANG324",
+                format!(
+                    "GPUI style: no mapping for `{}: {}`",
+                    decl.property, decl.value
+                ),
+            ));
+        }
+    }
+}
+
 fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
     let prop = decl.property.as_str();
     let value = decl.value.as_str();
@@ -346,8 +362,12 @@ fn decl_tokens_paint(prop: &str, value: &str) -> Option<TokenStream> {
             Some(quote! { .opacity(#n) })
         }
         "border-radius" => {
-            if value.trim() == "50%" || value.trim() == "9999px" {
+            let trimmed = value.trim();
+            if trimmed == "50%" || trimmed == "9999px" {
                 Some(quote! { .rounded_full() })
+            } else if trimmed.ends_with('%') {
+                // `rounded` takes AbsoluteLength; percentages are not AbsoluteLength.
+                Some(quote! { .rounded_md() })
             } else {
                 length_method("rounded", value).or_else(|| Some(quote! { .rounded_md() }))
             }
@@ -429,6 +449,11 @@ fn parse_grid_tracks(value: &str) -> Option<Vec<GridTrack>> {
             let n: usize = n_raw.trim().parse().ok()?;
             let one = parse_grid_tracks(track_raw.trim())?;
             if one.len() != 1 {
+                return None;
+            }
+            // Cap before allocate: avoid OOM on pathological `repeat(usize::MAX, …)`.
+            let total = tracks.len().checked_add(n)?;
+            if total > u16::MAX as usize {
                 return None;
             }
             tracks.extend(std::iter::repeat_n(one[0], n));
@@ -1052,6 +1077,22 @@ mod tests {
             border_shorthand_tokens("1px solid").is_some()
                 && border_shorthand_tokens("1px solid #abc").is_some()
         );
+        let pct = decl_tokens(&GpuiDecl {
+            property: "border-radius".into(),
+            value: "25%".into(),
+        })
+        .expect("percent radius");
+        assert!(pct.to_string().contains("rounded_md"), "{pct}");
+        assert!(parse_grid_tracks("repeat(70000, 1px)").is_none());
+        let mut issues = Vec::new();
+        report_unmapped_decls(
+            &[&GpuiDecl {
+                property: "display".into(),
+                value: "contents".into(),
+            }],
+            &mut issues,
+        );
+        assert!(issues.iter().any(|i| i.code == "RANG324"));
     }
 
     #[test]
