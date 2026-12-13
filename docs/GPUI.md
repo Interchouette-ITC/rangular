@@ -75,11 +75,17 @@ name (ColorPicker and prebuilt GPUI stack):
 ```toml
 [dependencies]
 gpui = { package = "gpui-kit", version = "0.13" }
-rangular = "1.1.0"
+rangular = { path = "../crates/rangular" }
 
 [build-dependencies]
-rangular-build = "1.1.0" # or path = "../crates/rangular-build"
+# Option A (`rangular_build::build`):
+rangular-build = { path = "../crates/rangular-build" }
+# Option B (manual AOT in build.rs, like demo-gpui):
+# rangular = { path = "../crates/rangular" }
 ```
+
+Use the repository path crates until crates.io packages ship the GPUI backend
+(`Config::backend` / `Backend::Gpui` and the AOT helpers above).
 
 You do **not** need Leptos, `web-sys`, or Trunk for a GPUI-only app.
 
@@ -118,6 +124,8 @@ GPUI rejects **document** / **head** / **body** template registration
 documents.
 
 **Option B – manual AOT (like `demo-gpui/build.rs`):**
+
+Put `rangular` under `[build-dependencies]` (not only `[dependencies]`), then:
 
 ```rust
 let sheet = rangular::css::compile_scss_to_gpui_best_effort(scss);
