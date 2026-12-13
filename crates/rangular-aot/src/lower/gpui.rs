@@ -829,9 +829,15 @@ fn capture_hoisted_expr(ident: &TokenStream, scope: &Scope<'_>) -> TokenStream {
     }
 }
 
-fn capture_host_for_handler(_scope: &Scope<'_>) -> TokenStream {
-    // Always clone: loop bodies share one owned `host` across several FnMut handlers.
-    quote! { host.clone() }
+fn capture_host_for_handler(scope: &Scope<'_>) -> TokenStream {
+    // View scope: `host` is `&GpuiHost` (must clone). Loop scope: owned per
+    // iteration; move into the last capture. Callers that emit several handlers
+    // clone for every capture except the last.
+    if scope.loop_item.is_some() {
+        quote! { host }
+    } else {
+        quote! { host.clone() }
+    }
 }
 
 fn click_handler_tokens(
@@ -922,11 +928,13 @@ fn text_input_key_handler(
         disabled_ex.map_or_else(|| quote! {}, |dex| quote! { let #dex = #dex.clone(); });
     let handler_capture = capture_hoisted_expr(handler_ex, scope);
     let value_capture = capture_hoisted_expr(value_ex, scope);
-    let host_capture = capture_host_for_handler(scope);
+    // Two handlers share the loop-owned host: clone for the first, move/clone for the last.
+    let host_mouse = quote! { host.clone() };
+    let host_key = capture_host_for_handler(scope);
     let notify = notify_bound(&quote! { __rangular_host_ev });
     quote! {
         .on_mouse_down(gpui::MouseButton::Left, {
-            let __rangular_host_ev = #host_capture;
+            let __rangular_host_ev = #host_mouse;
             let __rangular_control_id = #control_id;
             move |_ev, window, _cx| {
                 // Click = select-all: next edit replaces the field (DOM-like).
@@ -935,7 +943,7 @@ fn text_input_key_handler(
             }
         })
         .on_key_down({
-            let __rangular_host_ev = #host_capture;
+            let __rangular_host_ev = #host_key;
             let __rangular_ex = #handler_capture;
             let __rangular_value_ex = #value_capture;
             let __rangular_control_id = #control_id;
@@ -2523,6 +2531,22 @@ mod tests {
         let compact = out.code.replace(' ', "");
         assert!(
             compact.contains("format!") && compact.contains("__rangular_index"),
+            "{}",
+            out.code
+        );
+
+        let loop_text = parse(
+            r#"@for (item of items; track item) { <input [(value)]="item" (input)="onName($event)" /> }"#,
+            "loop-text.html",
+        );
+        let out = emit_gpui(&loop_text.template, "loop_text_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("text-replace-")
+                && compact.contains("__rangular_index")
+                && compact.contains("host.clone()")
+                && compact.contains("let__rangular_host_ev=host;"),
             "{}",
             out.code
         );
