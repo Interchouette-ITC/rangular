@@ -7,8 +7,9 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-gpui = "0.3"
-gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+# Smallest one-dep path to GPUI + ColorPicker (gpui-pre + base + component).
+# Crate name stays `gpui` so AOT-generated `gpui::div` keeps resolving.
+gpui = { package = "gpui-kit", version = "0.13" }
 rangular = { path = "../crates/rangular" }
 
 [build-dependencies]

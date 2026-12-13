@@ -24,6 +24,11 @@ pub enum GpuiTarget {
     Host,
     Tag(String),
     Class(String),
+    /// `.subject:has(.child)` - subject styles when a descendant toggles `child`.
+    Has {
+        subject_class: String,
+        child_class: String,
+    },
 }
 
 /// Pseudo-state applied via GPUI interactivity refinements.
@@ -64,6 +69,7 @@ impl GpuiStyleSheet {
                 GpuiTarget::Host if as_host => 0u8,
                 GpuiTarget::Tag(t) if t.eq_ignore_ascii_case(tag) => 1,
                 GpuiTarget::Class(c) if classes.contains(&c.as_str()) => 2,
+                GpuiTarget::Has { .. } => continue,
                 _ => continue,
             };
             for decl in &rule.decls {
@@ -72,6 +78,35 @@ impl GpuiStyleSheet {
         }
         matched.sort_by_key(|(spec, idx, _)| (*spec, *idx));
         matched.into_iter().map(|(_, _, decl)| decl).collect()
+    }
+
+    /// `:has(.child)` rules whose subject matches one of `classes`.
+    ///
+    /// Each entry is `(child_class, decls)` for AOT to wire to a descendant
+    /// `[class.child]` binding expression.
+    #[must_use]
+    pub fn has_class_rules_for(&self, classes: &[&str]) -> Vec<(&str, Vec<&GpuiDecl>)> {
+        let mut out = Vec::new();
+        for rule in &self.rules {
+            if rule.pseudo != GpuiPseudo::None {
+                continue;
+            }
+            let GpuiTarget::Has {
+                subject_class,
+                child_class,
+            } = &rule.target
+            else {
+                continue;
+            };
+            if !classes.contains(&subject_class.as_str()) {
+                continue;
+            }
+            out.push((
+                child_class.as_str(),
+                rule.decls.iter().collect(),
+            ));
+        }
+        out
     }
 }
 
@@ -89,18 +124,52 @@ pub fn compile_scss_to_gpui(scss: &str) -> GpuiStyleSheet {
     }
 }
 
+/// Like [`compile_scss_to_gpui`], but keeps as many mapped rules as possible:
+/// resolves demo `--app-*` CSS variables, flattens descendant selectors to their
+/// rightmost simple target, and clears non-parse diagnostics.
+///
+/// Always `ok` unless SCSS parse itself fails (`RANG301`).
+#[must_use]
+pub fn compile_scss_to_gpui_best_effort(scss: &str) -> GpuiStyleSheet {
+    match grass::from_string(scss.to_owned(), &grass::Options::default()) {
+        Ok(css) => {
+            let css = substitute_app_css_vars(&css);
+            let mut sheet = parse_flat_css_to_gpui_with(&css, true);
+            sheet.issues.clear();
+            sheet
+        }
+        Err(err) => GpuiStyleSheet {
+            rules: Vec::new(),
+            issues: vec![CssIssue::error("RANG301", format!("scss: {err}"))],
+        },
+    }
+}
+
 /// Parse already-flat CSS into a GPUI style sheet.
 #[must_use]
 pub fn parse_flat_css_to_gpui(css: &str) -> GpuiStyleSheet {
+    parse_flat_css_to_gpui_with(css, false)
+}
+
+fn parse_flat_css_to_gpui_with(css: &str, lenient: bool) -> GpuiStyleSheet {
     let mut sheet = GpuiStyleSheet::default();
     let css = strip_comments(css);
     let mut rest = css.as_str();
     while let Some((selector, body, next)) = next_rule(rest) {
         rest = next;
-        match parse_selector(selector) {
+        let parsed = if lenient {
+            parse_selector_lenient(selector)
+        } else {
+            parse_selector(selector)
+        };
+        match parsed {
             Ok((target, pseudo)) => {
                 let (decls, mut issues) = parse_decls(body);
-                sheet.issues.append(&mut issues);
+                if lenient {
+                    let _ = issues;
+                } else {
+                    sheet.issues.append(&mut issues);
+                }
                 if !decls.is_empty() {
                     sheet.rules.push(GpuiRule {
                         target,
@@ -109,10 +178,68 @@ pub fn parse_flat_css_to_gpui(css: &str) -> GpuiStyleSheet {
                     });
                 }
             }
-            Err(issue) => sheet.issues.push(issue),
+            Err(issue) => {
+                if !lenient {
+                    sheet.issues.push(issue);
+                }
+            }
         }
     }
     sheet
+}
+
+/// Demo shell tokens from `demo-leptos/style/main.css` (`:root`).
+const APP_CSS_VARS: &[(&str, &str)] = &[
+    ("--app-bg", "#131722"),
+    ("--app-surface", "#1e222d"),
+    ("--app-surface-elevated", "#2a2e39"),
+    ("--app-surface-hover", "#363a45"),
+    ("--app-border", "#434651"),
+    ("--app-text", "#d1d4dc"),
+    ("--app-text-muted", "#787b86"),
+    ("--app-section-header-text", "#e8e8e8"),
+    ("--app-accent", "#ce422b"),
+];
+
+fn substitute_app_css_vars(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("var(") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        let Some(end) = find_matching_paren(after) else {
+            out.push_str("var(");
+            rest = after;
+            continue;
+        };
+        let inner = after[..end].trim();
+        let name = inner.split(',').next().unwrap_or(inner).trim();
+        if let Some((_, hex)) = APP_CSS_VARS.iter().find(|(n, _)| *n == name) {
+            out.push_str(hex);
+        } else {
+            out.push_str(&rest[start..start + 4 + end + 1]);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn find_matching_paren(s: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Returns whether `property` is in the supported GPUI mapping set.
@@ -121,7 +248,10 @@ pub fn is_supported_property(property: &str) -> bool {
     matches!(
         normalize_prop(property).as_str(),
         "display"
+            | "flex"
             | "flex-direction"
+            | "flex-wrap"
+            | "flex-shrink"
             | "align-items"
             | "justify-content"
             | "gap"
@@ -131,6 +261,23 @@ pub fn is_supported_property(property: &str) -> bool {
             | "min-height"
             | "max-width"
             | "max-height"
+            | "overflow"
+            | "overflow-x"
+            | "overflow-y"
+            | "position"
+            | "top"
+            | "right"
+            | "bottom"
+            | "left"
+            | "z-index"
+            | "grid-template-columns"
+            | "aspect-ratio"
+            | "visibility"
+            | "white-space"
+            | "text-overflow"
+            | "text-transform"
+            | "pointer-events"
+            | "object-fit"
             | "margin"
             | "margin-top"
             | "margin-right"
@@ -197,6 +344,82 @@ fn parse_decls(body: &str) -> (Vec<GpuiDecl>, Vec<CssIssue>) {
     (decls, issues)
 }
 
+/// Best-effort: keep the rightmost simple class/tag so nested panel SCSS still paints.
+fn parse_selector_lenient(selector: &str) -> Result<(GpuiTarget, GpuiPseudo), CssIssue> {
+    if let Ok(parsed) = parse_selector(selector) {
+        return Ok(parsed);
+    }
+    let first_group = selector.split(',').next().unwrap_or(selector).trim();
+    let last = first_group
+        .split([' ', '>'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .next_back()
+        .unwrap_or(first_group);
+    let stripped = strip_attr_selectors(last);
+    parse_selector(&stripped)
+}
+
+fn strip_attr_selectors(selector: &str) -> String {
+    let mut out = String::with_capacity(selector.len());
+    let mut depth = 0usize;
+    for c in selector.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `.subject:has(.child)` (class subject + class argument only).
+fn parse_has_selector(selector: &str) -> Option<Result<(GpuiTarget, GpuiPseudo), CssIssue>> {
+    let has_at = selector.find(":has(")?;
+    if selector.contains(',') || selector[..has_at].contains(' ') || selector[..has_at].contains('>')
+    {
+        return None;
+    }
+    let subject = selector[..has_at].trim();
+    let after = &selector[has_at + 5..];
+    let end = find_matching_paren(after)?;
+    let inner = after[..end].trim();
+    let trail = after[end + 1..].trim();
+    if !trail.is_empty() {
+        return Some(Err(CssIssue::error(
+            "RANG323",
+            format!("GPUI style: unsupported :has trail `{selector}`"),
+        )));
+    }
+    let subject_class = subject.strip_prefix('.')?;
+    if subject_class.is_empty()
+        || !subject_class
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let child_class = inner.strip_prefix('.')?;
+    if child_class.is_empty()
+        || child_class.contains(|c: char| {
+            !(c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+    {
+        return Some(Err(CssIssue::error(
+            "RANG323",
+            format!("GPUI style: unsupported :has argument `{inner}`"),
+        )));
+    }
+    Some(Ok((
+        GpuiTarget::Has {
+            subject_class: subject_class.to_owned(),
+            child_class: child_class.to_owned(),
+        },
+        GpuiPseudo::None,
+    )))
+}
+
 fn parse_selector(selector: &str) -> Result<(GpuiTarget, GpuiPseudo), CssIssue> {
     let selector = selector.trim();
     if selector.is_empty() {
@@ -204,6 +427,9 @@ fn parse_selector(selector: &str) -> Result<(GpuiTarget, GpuiPseudo), CssIssue> 
             "RANG323",
             "GPUI style: empty selector".to_owned(),
         ));
+    }
+    if let Some(has) = parse_has_selector(selector) {
+        return has;
     }
     if selector.contains(',') || selector.contains(' ') || selector.contains('>') {
         return Err(CssIssue::error(
@@ -411,5 +637,65 @@ mod tests {
         assert!(sheet.ok(), "{:?}", sheet.issues);
         let decls = sheet.decls_for("button", &["primary"], false);
         assert_eq!(decls.last().map(|d| d.value.as_str()), Some("#ffffff"));
+    }
+
+    #[test]
+    fn best_effort_flattens_descendants_and_resolves_app_vars() {
+        let sheet = compile_scss_to_gpui_best_effort(
+            r"
+            .seed-bar {
+              label { color: var(--app-text); font-size: 0.875rem; }
+              .btn { background: var(--app-accent); color: #fff; }
+            }
+            ",
+        );
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let label = sheet.decls_for("label", &[], false);
+        assert!(
+            label
+                .iter()
+                .any(|d| d.property == "color" && d.value == "#d1d4dc"),
+            "{label:?}"
+        );
+        let btn = sheet.decls_for("button", &["btn"], false);
+        assert!(
+            btn.iter()
+                .any(|d| d.property == "background" && d.value == "#ce422b"),
+            "{btn:?}"
+        );
+    }
+
+    #[test]
+    fn substitute_app_css_vars_handles_fallback() {
+        let out =
+            substitute_app_css_vars("color: var(--app-text, #111); border: 1px solid var(--app-border);");
+        assert!(out.contains("#d1d4dc"), "{out}");
+        assert!(out.contains("#434651"), "{out}");
+        assert!(!out.contains("var("), "{out}");
+    }
+
+    #[test]
+    fn parses_class_has_class_selector() {
+        let sheet = compile_scss_to_gpui_best_effort(
+            r"
+            .color-field:has(.color-field__palette--open) {
+              border-color: var(--app-accent);
+              background: var(--app-surface-elevated);
+            }
+            ",
+        );
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let rules = sheet.has_class_rules_for(&["color-field"]);
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(rules[0].0, "color-field__palette--open");
+        assert!(
+            rules[0]
+                .1
+                .iter()
+                .any(|d| d.property == "border-color" && d.value == "#ce422b"),
+            "{:?}",
+            rules[0].1
+        );
+        assert!(sheet.decls_for("div", &["color-field"], false).is_empty());
     }
 }

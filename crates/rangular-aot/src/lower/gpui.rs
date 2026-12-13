@@ -13,7 +13,9 @@ use rangular_parser::{
 
 use crate::error::{AotIssue, EmitResult, EmitTokens};
 use crate::expr_quote::expr_tokens;
-use crate::gpui_style_emit::style_chain_for_reporting;
+use crate::gpui_style_emit::{
+    style_chain_for_reporting, style_chain_from_decls, z_index_priority,
+};
 
 struct Scope<'src> {
     loop_item: Option<&'src str>,
@@ -331,7 +333,7 @@ fn lower_nodes(
     if parts.len() == 1 {
         return Some(parts.into_iter().next().expect("one part"));
     }
-    let host_style = style_chain_for_reporting(ctx.styles, "div", &[], as_host, issues);
+    let host_style = style_chain_for_reporting(ctx.styles, "div", &[], as_host);
     Some(quote! {
         gpui::div()
             .flex()
@@ -353,7 +355,11 @@ fn lower_node(
     match node {
         Node::Comment(_, _) | Node::Doctype(_) | Node::NgTemplate(_) => None,
         Node::Text(text, _) => {
-            let lit = Literal::string(text);
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let lit = Literal::string(trimmed);
             Some(quote! { gpui::div().child(#lit) })
         }
         Node::Interpolation(expr, _) => {
@@ -397,6 +403,35 @@ fn static_classes(attrs: &[Attr]) -> Vec<String> {
         .collect()
 }
 
+fn static_attr_value<'a>(attrs: &'a [Attr], want: &str) -> Option<&'a str> {
+    attrs.iter().find_map(|attr| match attr {
+        Attr::Static {
+            name,
+            value: Some(value),
+            ..
+        } if name == want => Some(value.as_str()),
+        _ => None,
+    })
+}
+
+fn bound_prop_expr<'a>(attrs: &'a [Attr], want: &str) -> Option<&'a Expr> {
+    attrs.iter().find_map(|attr| match attr {
+        Attr::Property { name, expr, .. } | Attr::Input { name, expr, .. } if name == want => {
+            Some(expr)
+        }
+        _ => None,
+    })
+}
+
+fn event_attr<'a>(attrs: &'a [Attr], want: &str) -> Option<&'a Expr> {
+    attrs.iter().find_map(|attr| match attr {
+        Attr::Event { name, expr, .. } | Attr::Output { name, expr, .. } if name == want => {
+            Some(expr)
+        }
+        _ => None,
+    })
+}
+
 fn lower_element(
     el: &Element,
     issues: &mut Vec<AotIssue>,
@@ -418,68 +453,256 @@ fn lower_element(
     }
 
     let tag = el.tag.as_str();
-    let child_parts = lower_children(&el.children, issues, scope, templates, hoist, ctx);
+    let child_attach = lower_child_attach(&el.children, issues, scope, templates, hoist, ctx);
     let classes = static_classes(&el.attrs);
     let class_refs: Vec<&str> = classes.iter().map(String::as_str).collect();
+    let input_type = static_attr_value(&el.attrs, "type").unwrap_or("text");
+    let is_checkbox = tag == "input" && input_type == "checkbox";
+    // GPUI has no OS color picker; `type=color` is a swatch that opens the palette.
+    let is_color_input = tag == "input" && input_type == "color";
+    let is_text_input = tag == "input" && !is_checkbox && !is_color_input;
+    let is_img = tag == "img";
 
-    let mut chain = quote! { gpui::div() };
-    chain = quote! { #chain.flex().flex_col() };
-
-    // Tag defaults first, then stylesheet (so SCSS can override defaults).
-    match tag {
-        "button" => {
-            chain = quote! {
-                #chain
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
-                    .cursor_pointer()
-            };
+    let mut chain = if is_img {
+        bound_prop_expr(&el.attrs, "src").map_or_else(
+            || {
+                static_attr_value(&el.attrs, "src").map_or_else(
+                    || quote! { gpui::div().flex().flex_col() },
+                    |src| {
+                        let lit = Literal::string(src);
+                        quote! { gpui::img(#lit) }
+                    },
+                )
+            },
+            |src_expr| {
+                let ex = hoist.hoist_expr(src_expr);
+                let loop_scope = scope_loop(scope);
+                quote! { gpui::img(host.prop_str_scoped(&#ex, #loop_scope)) }
+            },
+        )
+    } else {
+        let mut chain = quote! { gpui::div() };
+        chain = quote! { #chain.flex().flex_col() };
+        match tag {
+            "button" => {
+                // Baseline only; panel SCSS (e.g. seed-bar `.btn` 6px/12px) overrides.
+                chain = quote! {
+                    #chain
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .border_1()
+                        .cursor_pointer()
+                };
+            }
+            "input" if is_color_input => {
+                chain = quote! {
+                    #chain
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .border_1()
+                        .cursor_pointer()
+                };
+            }
+            "input" => {
+                // Fixed box + clip: host text must not grow the field (DOM input clips).
+                chain = quote! {
+                    #chain
+                        .flex_row()
+                        .items_center()
+                        .border_1()
+                        .px_2()
+                        .py_1()
+                        .w(gpui::px(224.))
+                        .min_w(gpui::px(0.))
+                        .max_w(gpui::px(224.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                };
+            }
+            _ => {}
         }
-        "input" => {
-            chain = quote! { #chain.border_1().px_2().py_1() };
-        }
-        _ => {}
-    }
-    let style_tokens = style_chain_for_reporting(ctx.styles, tag, &class_refs, as_host, issues);
+        chain
+    };
+    let style_tokens = style_chain_for_reporting(ctx.styles, tag, &class_refs, as_host);
     chain = quote! { #chain #style_tokens };
-
-    let disabled_expr = el.attrs.iter().find_map(|attr| match attr {
-        Attr::Property { name, expr, .. } | Attr::Input { name, expr, .. }
-            if name == "disabled" =>
-        {
-            Some(expr)
-        }
-        _ => None,
-    });
-
-    let (needs_id, event_tokens, prop_tokens) =
-        lower_element_attrs(&el.attrs, issues, scope, hoist, ctx, disabled_expr);
-    if needs_id {
-        let n = hoist.next_element_id_index();
-        let prefix = Literal::string(tag);
-        if scope.loop_item.is_some() {
-            chain = quote! {
-                #chain.id(format!("rangular-{}-{}-{}", #prefix, #n, __rangular_index))
+    let loop_scope_styles = scope_loop(scope);
+    if let Some(sheet) = ctx.styles {
+        for (child_class, decls) in sheet.has_class_rules_for(&class_refs) {
+            let Some(has_expr) = find_class_binding_expr(&el.children, child_class) else {
+                continue;
             };
-        } else {
-            let id_lit = Literal::string(&format!("rangular-{tag}-{n}"));
-            chain = quote! { #chain.id(#id_lit) };
+            let has_style = style_chain_from_decls(&decls);
+            if has_style.is_empty() {
+                continue;
+            }
+            let ex = hoist.hoist_expr(has_expr);
+            chain = quote! {
+                #chain.when(host.eval_truthy_scoped(&#ex, #loop_scope_styles), |el| {
+                    el #has_style
+                })
+            };
         }
     }
 
-    Some(quote! {
+    let disabled_expr = bound_prop_expr(&el.attrs, "disabled");
+
+    let (needs_id, event_tokens, prop_tokens) = lower_element_attrs(
+        &el.attrs,
+        issues,
+        scope,
+        hoist,
+        ctx,
+        disabled_expr,
+        &ElementKind {
+            is_checkbox,
+            is_text_input,
+            is_color_input,
+            is_img,
+        },
+    );
+    if needs_id {
+        // Prefer the template HTML id (e.g. demo-seed-input) so GPUI element state /
+        // focus handles stay unique across panels that each emit rangular-input-0.
+        if let Some(html_id) = static_attr_value(&el.attrs, "id") {
+            let id_lit = Literal::string(html_id);
+            chain = quote! { #chain.id(#id_lit) };
+        } else {
+            let n = hoist.next_element_id_index();
+            let prefix = Literal::string(tag);
+            if scope.loop_item.is_some() {
+                chain = quote! {
+                    #chain.id(format!("rangular-{}-{}-{}", #prefix, #n, __rangular_index))
+                };
+            } else {
+                let id_lit = Literal::string(&format!("rangular-{tag}-{n}"));
+                chain = quote! { #chain.id(#id_lit) };
+            }
+        }
+    }
+    if is_text_input {
+        // occlude: own the hitbox so decor / scroll siblings cannot steal click-to-focus.
+        // IBeam + focusable + tab: match DOM <input> focus/typing entry.
+        // Click-to-replace + keys are wired in text_input_key_handler.
+        chain = quote! {
+            #chain
+                .occlude()
+                .cursor(gpui::CursorStyle::IBeam)
+                .focusable()
+                .tab_index(0)
+        };
+    }
+
+    let children = if is_img {
+        quote! {}
+    } else {
+        child_attach
+    };
+
+    let element = quote! {
         #chain
             #prop_tokens
             #event_tokens
-            #(.child(#child_parts))*
-    })
+            #children
+    };
+    // CSS z-index → deferred paint after ancestors (parent border/bg cannot cover overlays).
+    if let Some(z) = z_index_priority(ctx.styles, tag, &class_refs, as_host) {
+        Some(quote! { gpui::deferred(#element).with_priority(#z as usize) })
+    } else {
+        Some(element)
+    }
+}
+
+struct ElementKind {
+    is_checkbox: bool,
+    is_text_input: bool,
+    is_color_input: bool,
+    is_img: bool,
+}
+
+fn notify_bound(host_ident: &TokenStream) -> TokenStream {
+    quote! {
+        if let Some(id) = #host_ident.bound_entity_id() {
+            cx.notify(gpui::EntityId::from(id));
+        }
+    }
+}
+
+/// Hoisted handler expressions are moved into `FnOnce` handlers at view scope
+/// and cloned inside `@for` bodies where the same binding is shared across `FnMut`
+/// loop closures.
+fn capture_hoisted_expr(ident: &TokenStream, scope: &Scope<'_>) -> TokenStream {
+    if scope.loop_item.is_some() {
+        quote! { #ident.clone() }
+    } else {
+        quote! { #ident }
+    }
+}
+
+fn capture_host_for_handler(scope: &Scope<'_>) -> TokenStream {
+    if scope.loop_item.is_some() {
+        quote! { host }
+    } else {
+        quote! { host.clone() }
+    }
 }
 
 fn click_handler_tokens(
     handler: &str,
     ex: &TokenStream,
+    scope: &Scope<'_>,
+    disabled_ex: Option<&TokenStream>,
+    event_name: &str,
+    event_value: &TokenStream,
+) -> TokenStream {
+    let event_scope = scope_loop_event(scope);
+    let owned_captures = event_owned_captures(scope);
+    let disabled_guard = disabled_ex.map_or_else(
+        || quote! {},
+        |dex| {
+            quote! {
+                if __rangular_host_ev.eval_bool_scoped(&#dex, #event_scope) {
+                    return;
+                }
+            }
+        },
+    );
+    let disabled_clone =
+        disabled_ex.map_or_else(|| quote! {}, |dex| quote! { let #dex = #dex.clone(); });
+    let ex_capture = capture_hoisted_expr(ex, scope);
+    let host_capture = capture_host_for_handler(scope);
+    let notify = notify_bound(&quote! { __rangular_host_ev });
+    quote! {
+        .on_click({
+            let __rangular_host_ev = #host_capture;
+            let __rangular_ex = #ex_capture;
+            #owned_captures
+            #disabled_clone
+            move |_ev, _window, cx| {
+                #disabled_guard
+                __rangular_host_ev.emit_native_event_call_scoped(
+                    #handler,
+                    &__rangular_ex,
+                    #event_name,
+                    #event_value,
+                    #event_scope,
+                );
+                #notify
+            }
+        })
+    }
+}
+
+fn empty_event_value() -> TokenStream {
+    quote! { String::new() }
+}
+
+fn text_input_key_handler(
+    handler: &str,
+    handler_ex: &TokenStream,
+    value_ex: &TokenStream,
+    binding: &str,
     scope: &Scope<'_>,
     disabled_ex: Option<&TokenStream>,
 ) -> TokenStream {
@@ -497,24 +720,126 @@ fn click_handler_tokens(
     );
     let disabled_clone =
         disabled_ex.map_or_else(|| quote! {}, |dex| quote! { let #dex = #dex.clone(); });
+    let handler_capture = capture_hoisted_expr(handler_ex, scope);
+    let value_capture = capture_hoisted_expr(value_ex, scope);
+    let host_capture = capture_host_for_handler(scope);
+    let notify = notify_bound(&quote! { __rangular_host_ev });
+    let binding_lit = Literal::string(binding);
+    quote! {
+        .on_mouse_down(gpui::MouseButton::Left, {
+            let __rangular_host_ev = #host_capture;
+            move |_ev, window, _cx| {
+                // Click = select-all: next edit replaces the field (DOM-like).
+                __rangular_host_ev.mark_text_replace(#binding_lit);
+                window.request_virtual_keyboard();
+            }
+        })
+        .on_key_down({
+            let __rangular_host_ev = #host_capture;
+            let __rangular_ex = #handler_capture;
+            let __rangular_value_ex = #value_capture;
+            #owned_captures
+            #disabled_clone
+            move |ev: &gpui::KeyDownEvent, _window, cx| {
+                #disabled_guard
+                let ks = ev.keystroke.clone().with_simulated_ime();
+                if ks.modifiers.platform
+                    || (ks.modifiers.control && !ks.modifiers.alt)
+                {
+                    if ks.modifiers.control && !ks.modifiers.alt && ks.key == "a" {
+                        __rangular_host_ev.mark_text_replace(#binding_lit);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                let mut __rangular_value =
+                    __rangular_host_ev.prop_str_scoped(&__rangular_value_ex, #event_scope);
+                let replace = __rangular_host_ev.take_text_replace(#binding_lit);
+                if replace {
+                    if ks.key == "backspace" || ks.key == "delete" {
+                        __rangular_value.clear();
+                    } else if let Some(ch) = ks.key_char.as_deref() {
+                        if ch.chars().all(|c| !c.is_control()) {
+                            __rangular_value = ch.to_owned();
+                        } else {
+                            return;
+                        }
+                    } else {
+                        return;
+                    }
+                } else if ks.key == "backspace" {
+                    __rangular_value.pop();
+                } else if let Some(ch) = ks.key_char.as_deref() {
+                    if ch.chars().all(|c| !c.is_control()) {
+                        __rangular_value.push_str(ch);
+                    } else {
+                        return;
+                    }
+                } else {
+                    return;
+                }
+                __rangular_host_ev.emit_native_event_call_scoped(
+                    #handler,
+                    &__rangular_ex,
+                    "input",
+                    __rangular_value,
+                    #event_scope,
+                );
+                #notify
+                cx.stop_propagation();
+            }
+        })
+    }
+}
+
+fn wire_checkbox_toggle(
+    checked_expr: &Expr,
+    handler_expr: &Expr,
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+    disabled_ex: Option<&TokenStream>,
+) -> TokenStream {
+    let handler = event_handler_name(handler_expr);
+    let handler_ex = hoist.hoist_expr(handler_expr);
+    let checked_ex = hoist.hoist_expr(checked_expr);
+    let event_scope = scope_loop_event(scope);
+    let owned_captures = event_owned_captures(scope);
+    let disabled_clone =
+        disabled_ex.map_or_else(|| quote! {}, |dex| quote! { let #dex = #dex.clone(); });
+    let disabled_guard = disabled_ex.map_or_else(
+        || quote! {},
+        |dex| {
+            quote! {
+                if __rangular_host_ev.eval_bool_scoped(&#dex, #event_scope) {
+                    return;
+                }
+            }
+        },
+    );
+    let handler_capture = capture_hoisted_expr(&handler_ex, scope);
+    let checked_capture = capture_hoisted_expr(&checked_ex, scope);
+    let host_capture = capture_host_for_handler(scope);
+    let notify = notify_bound(&quote! { __rangular_host_ev });
     quote! {
         .on_click({
-            let __rangular_host_ev = host.clone();
-            let __rangular_ex = #ex.clone();
+            let __rangular_host_ev = #host_capture;
+            let __rangular_ex = #handler_capture;
+            let __rangular_checked_ex = #checked_capture;
             #owned_captures
             #disabled_clone
             move |_ev, _window, cx| {
                 #disabled_guard
+                let __rangular_next =
+                    (!__rangular_host_ev.eval_bool_scoped(&__rangular_checked_ex, #event_scope))
+                        .to_string();
                 __rangular_host_ev.emit_native_event_call_scoped(
                     #handler,
                     &__rangular_ex,
-                    "click",
-                    String::new(),
+                    "change",
+                    __rangular_next,
                     #event_scope,
                 );
-                if let Some(id) = __rangular_host_ev.bound_entity_id() {
-                    cx.notify(gpui::EntityId::from(id));
-                }
+                #notify
             }
         })
     }
@@ -527,12 +852,75 @@ fn lower_element_attrs(
     hoist: &mut HoistState,
     ctx: &LowerCtx<'_>,
     disabled_expr: Option<&Expr>,
+    kind: &ElementKind,
 ) -> (bool, TokenStream, TokenStream) {
     let mut needs_id = false;
     let mut event_tokens = TokenStream::new();
     let mut prop_tokens = TokenStream::new();
     let disabled_ex = disabled_expr.map(|expr| hoist.hoist_expr(expr));
     let loop_scope = scope_loop(scope);
+
+    let value_expr = bound_prop_expr(attrs, "value");
+    let checked_expr = bound_prop_expr(attrs, "checked");
+    let input_event = event_attr(attrs, "input");
+    let change_event = event_attr(attrs, "change");
+
+    // Text fields: focusable key entry writes through (input) / banana.
+    if kind.is_text_input
+        && let (Some(value_expr), Some(handler_expr)) = (value_expr, input_event.or(change_event))
+    {
+        needs_id = true;
+        let handler = event_handler_name(handler_expr);
+        let handler_ex = hoist.hoist_expr(handler_expr);
+        let value_ex = hoist.hoist_expr(value_expr);
+        let binding = match value_expr {
+            Expr::Ident(name) => name.as_str(),
+            _ => "value",
+        };
+        event_tokens.extend(text_input_key_handler(
+            &handler,
+            &handler_ex,
+            &value_ex,
+            binding,
+            scope,
+            disabled_ex.as_ref(),
+        ));
+    }
+
+    // Checkboxes: click toggles and fires (change) / banana.
+    if kind.is_checkbox
+        && let (Some(checked_expr), Some(handler_expr)) =
+            (checked_expr, change_event.or(input_event))
+    {
+        needs_id = true;
+        event_tokens.extend(wire_checkbox_toggle(
+            checked_expr,
+            handler_expr,
+            scope,
+            hoist,
+            disabled_ex.as_ref(),
+        ));
+    }
+
+    // Color well: GPUI has no OS dialog; host opens kit ColorPicker.
+    if kind.is_color_input {
+        needs_id = true;
+        let open = Expr::Call {
+            callee: Box::new(Expr::Ident("openColorPicker".into())),
+            args: Vec::new(),
+        };
+        let open_ex = hoist.hoist_expr(&open);
+        event_tokens.extend(click_handler_tokens(
+            "openColorPicker",
+            &open_ex,
+            scope,
+            disabled_ex.as_ref(),
+            "click",
+            &empty_event_value(),
+        ));
+    }
+
+    let empty_value = empty_event_value();
     for attr in attrs {
         match attr {
             Attr::Event { name, expr, .. } | Attr::Output { name, expr, .. } => {
@@ -546,15 +934,26 @@ fn lower_element_attrs(
                             &ex,
                             scope,
                             disabled_ex.as_ref(),
+                            "click",
+                            &empty_value,
                         ));
                     }
                     "input" | "change" => {
-                        issues.push(AotIssue::error(
-                            "RANG411",
-                            format!(
-                                "GPUI backend does not map event ({name}) yet; only (click) is supported"
-                            ),
+                        // Wired above for text/checkbox; color well uses palette click.
+                        if kind.is_text_input || kind.is_checkbox || kind.is_color_input {
+                            continue;
+                        }
+                        event_tokens.extend(click_handler_tokens(
+                            &handler,
+                            &ex,
+                            scope,
+                            disabled_ex.as_ref(),
+                            name,
+                            &empty_value,
                         ));
+                    }
+                    "load" | "error" | "focus" => {
+                        // No DOM media/focus emit on GPUI; accept so templates compile.
                     }
                     other => {
                         issues.push(AotIssue::error(
@@ -565,55 +964,110 @@ fn lower_element_attrs(
                 }
             }
             Attr::Property { name, expr, .. } | Attr::Input { name, expr, .. } => {
-                if name == "disabled" {
-                    // Pre-hoisted with the click guard whenever this attr exists.
-                    let ex = disabled_ex
-                        .as_ref()
-                        .expect("disabled binding is pre-hoisted when present");
-                    prop_tokens.extend(quote! {
-                        .when(host.eval_bool_scoped(&#ex, #loop_scope), |el| el.opacity(0.5))
-                    });
-                } else if name == "value" {
-                    let ex = hoist.hoist_expr(expr);
-                    prop_tokens.extend(quote! {
-                        .child(host.prop_str_scoped(&#ex, #loop_scope))
-                    });
-                } else if name == "checked" {
-                    let ex = hoist.hoist_expr(expr);
-                    prop_tokens.extend(quote! {
-                        .child(
-                            if host.eval_bool_scoped(&#ex, #loop_scope) {
-                                "☑"
-                            } else {
-                                "☐"
-                            },
-                        )
-                    });
-                }
+                prop_tokens.extend(prop_binding_tokens(
+                    name,
+                    expr,
+                    hoist,
+                    &loop_scope,
+                    disabled_ex.as_ref(),
+                    kind.is_img,
+                    kind.is_color_input,
+                ));
             }
             Attr::Class { name, expr, .. } => {
+                prop_tokens.extend(class_binding_tokens(name, expr, hoist, ctx, &loop_scope));
+            }
+            Attr::Attribute { name, expr, .. } if name == "data-swatch" => {
                 let ex = hoist.hoist_expr(expr);
-                let class_name = name.as_str();
-                let class_style =
-                    style_chain_for_reporting(ctx.styles, "", &[class_name], false, issues);
-                if class_style.is_empty() {
-                    prop_tokens.extend(quote! {
-                        .when(host.eval_truthy_scoped(&#ex, #loop_scope), |el| {
-                            el.font_weight(gpui::FontWeight::BOLD)
-                        })
-                    });
-                } else {
-                    prop_tokens.extend(quote! {
-                        .when(host.eval_truthy_scoped(&#ex, #loop_scope), |el| {
-                            el #class_style
-                        })
-                    });
-                }
+                prop_tokens.extend(quote! {
+                    .bg(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
+                        &host.prop_str_scoped(&#ex, #loop_scope),
+                    )))
+                });
             }
             Attr::Static { .. } | Attr::Attribute { .. } | Attr::Ref { .. } => {}
         }
     }
     (needs_id, event_tokens, prop_tokens)
+}
+
+fn prop_binding_tokens(
+    name: &str,
+    expr: &Expr,
+    hoist: &mut HoistState,
+    loop_scope: &TokenStream,
+    disabled_ex: Option<&TokenStream>,
+    is_img: bool,
+    is_color_input: bool,
+) -> TokenStream {
+    match name {
+        "disabled" => {
+            let ex = disabled_ex.expect("disabled binding is pre-hoisted when present");
+            quote! {
+                .when(host.eval_bool_scoped(&#ex, #loop_scope), |el| el.opacity(0.5))
+            }
+        }
+        "value" if is_color_input => {
+            let ex = hoist.hoist_expr(expr);
+            quote! {
+                .bg(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
+                    &host.prop_str_scoped(&#ex, #loop_scope),
+                )))
+            }
+        }
+        "value" => {
+            let ex = hoist.hoist_expr(expr);
+            // Nested clip so long values cannot expand the field width.
+            quote! {
+                .child(
+                    gpui::div()
+                        .w_full()
+                        .min_w(gpui::px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(host.prop_str_scoped(&#ex, #loop_scope)),
+                )
+            }
+        }
+        "checked" => {
+            let ex = hoist.hoist_expr(expr);
+            quote! {
+                .child(
+                    if host.eval_bool_scoped(&#ex, #loop_scope) {
+                        "☑"
+                    } else {
+                        "☐"
+                    },
+                )
+            }
+        }
+        "src" if is_img => quote! {},
+        _ => quote! {},
+    }
+}
+
+fn class_binding_tokens(
+    name: &str,
+    expr: &Expr,
+    hoist: &mut HoistState,
+    ctx: &LowerCtx<'_>,
+    loop_scope: &TokenStream,
+) -> TokenStream {
+    let ex = hoist.hoist_expr(expr);
+    let class_style = style_chain_for_reporting(ctx.styles, "", &[name], false);
+    if class_style.is_empty() {
+        quote! {
+            .when(host.eval_truthy_scoped(&#ex, #loop_scope), |el| {
+                el.font_weight(gpui::FontWeight::BOLD)
+            })
+        }
+    } else {
+        quote! {
+            .when(host.eval_truthy_scoped(&#ex, #loop_scope), |el| {
+                el #class_style
+            })
+        }
+    }
 }
 
 fn event_handler_name(expr: &Expr) -> String {
@@ -627,18 +1081,78 @@ fn event_handler_name(expr: &Expr) -> String {
     }
 }
 
-fn lower_children(
+/// Find `[class.name]="expr"` in a subtree (for `:has(.name)` subject wiring).
+fn find_class_binding_expr<'a>(nodes: &'a [Node], class_name: &str) -> Option<&'a Expr> {
+    for node in nodes {
+        match node {
+            Node::Element(el) => {
+                for attr in &el.attrs {
+                    if let Attr::Class { name, expr, .. } = attr
+                        && name == class_name
+                    {
+                        return Some(expr);
+                    }
+                }
+                if let Some(expr) = find_class_binding_expr(&el.children, class_name) {
+                    return Some(expr);
+                }
+            }
+            Node::For(block) => {
+                if let Some(expr) = find_class_binding_expr(&block.body, class_name) {
+                    return Some(expr);
+                }
+            }
+            Node::If(block) => {
+                if let Some(expr) = find_class_binding_expr(&block.then_branch, class_name) {
+                    return Some(expr);
+                }
+                if let Some(else_branch) = &block.else_branch
+                    && let Some(expr) = find_class_binding_expr(else_branch, class_name)
+                {
+                    return Some(expr);
+                }
+            }
+            Node::NgTemplate(t) => {
+                if let Some(expr) = find_class_binding_expr(&t.body, class_name) {
+                    return Some(expr);
+                }
+            }
+            Node::Comment(_, _)
+            | Node::Doctype(_)
+            | Node::Text(_, _)
+            | Node::Interpolation(_, _)
+            | Node::Projection(_) => {}
+        }
+    }
+    None
+}
+
+/// Attach element children. `@for` is flattened with `.children(...)` so items
+/// participate in the parent's grid/flex (a wrapper `flex_col` would steal the layout).
+fn lower_child_attach(
     nodes: &[Node],
     issues: &mut Vec<AotIssue>,
     scope: &Scope<'_>,
     templates: &HashMap<String, Vec<Node>>,
     hoist: &mut HoistState,
     ctx: &LowerCtx<'_>,
-) -> Vec<TokenStream> {
-    nodes
-        .iter()
-        .filter_map(|node| lower_node(node, issues, scope, templates, hoist, ctx, false))
-        .collect()
+) -> TokenStream {
+    let mut out = TokenStream::new();
+    for node in nodes {
+        match node {
+            Node::For(block) => {
+                if let Some(iter) = lower_for_iter(block, issues, scope, templates, hoist, ctx) {
+                    out.extend(quote! { .children(#iter) });
+                }
+            }
+            other => {
+                if let Some(part) = lower_node(other, issues, scope, templates, hoist, ctx, false) {
+                    out.extend(quote! { .child(#part) });
+                }
+            }
+        }
+    }
+    out
 }
 
 fn lower_if(
@@ -689,6 +1203,22 @@ fn lower_for(
     hoist: &mut HoistState,
     ctx: &LowerCtx<'_>,
 ) -> Option<TokenStream> {
+    // Standalone `@for` (root / `@if` body): keep a width-filling wrapper.
+    // Element parents flatten via [`lower_for_iter`] + `.children(...)`.
+    let iter = lower_for_iter(block, issues, enclosing, templates, hoist, ctx)?;
+    Some(quote! {
+        gpui::div().w_full().children(#iter)
+    })
+}
+
+fn lower_for_iter(
+    block: &ForBlock,
+    issues: &mut Vec<AotIssue>,
+    enclosing: &Scope<'_>,
+    templates: &HashMap<String, Vec<Node>>,
+    hoist: &mut HoistState,
+    ctx: &LowerCtx<'_>,
+) -> Option<TokenStream> {
     let iter = hoist.hoist_expr(&block.iter);
     let enclosing_loop = scope_loop(enclosing);
     let item_name = block.item.as_str();
@@ -721,24 +1251,22 @@ fn lower_for(
     // Evaluate the iterator before the body prelude so body `__rangular_eN`
     // bindings cannot shadow the list expression. Nested loops use the enclosing
     // scope so `$first` / outer item idents resolve on the iterable expression.
+    // Collect inside the block so hoisted `__rangular_eN` locals outlive the map
+    // closures (a lazy iterator must not escape past those bindings).
     Some(quote! {
         {
             let __rangular_list = host.eval_list_scoped(&#iter, #enclosing_loop);
             let __rangular_count = __rangular_list.len();
             #body_prelude
-            gpui::div()
-                .flex()
-                .flex_col()
-                .children(
-                    __rangular_list
-                        .into_iter()
-                        .enumerate()
-                        .map(|(__rangular_index, #item_ident)| {
-                            let host = host.clone();
-                            #proj_clones
-                            #body
-                        }),
-                )
+            __rangular_list
+                .into_iter()
+                .enumerate()
+                .map(|(__rangular_index, #item_ident)| {
+                    let host = host.clone();
+                    #proj_clones
+                    #body
+                })
+                .collect::<Vec<_>>()
         }
     })
 }
@@ -746,7 +1274,7 @@ fn lower_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rangular_css::compile_scss_to_gpui;
+    use rangular_css::{compile_scss_to_gpui, compile_scss_to_gpui_best_effort};
     use rangular_parser::parse;
 
     #[test]
@@ -985,7 +1513,7 @@ mod tests {
         let src = r#"
             <input [value]="seed" [disabled]="locked" [checked]="on" [class.active]="on" />
             <button type="button" (click)="onClick()">Go</button>
-            <button type="button" (focus)="onFocus()">Bad</button>
+            <button type="button" (focus)="onFocus()">Focus</button>
             @if (visible) {
               <span>yes</span>
             } @else {
@@ -995,7 +1523,7 @@ mod tests {
         let parsed = parse(src, "attrs.html");
         assert!(parsed.ok(), "{:?}", parsed.diagnostics);
         let out = emit_gpui(&parsed.template, "attrs_view");
-        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+        assert!(out.ok(), "{:?}", out.issues);
         let compact = out.code.replace(' ', "");
         assert!(compact.contains("border_1"), "{}", out.code);
         assert!(compact.contains("eval_bool_scoped"), "{}", out.code);
@@ -1074,7 +1602,7 @@ mod tests {
         let sheet = compile_scss_to_gpui(".primary { color: #ffffff; }");
         assert!(sheet.ok(), "{:?}", sheet.issues);
         let out = emit_gpui_with_styles(&parsed.template, "loop_view", Some(&sheet));
-        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+        assert!(out.ok(), "{:?}", out.issues);
         let compact = out.code.replace(' ', "");
         assert!(
             compact.contains("format!(\"rangular-{}-{}-{}\""),
@@ -1155,20 +1683,133 @@ mod tests {
     }
 
     #[test]
-    fn change_event_is_r411() {
+    fn change_event_on_button_synthesizes_click() {
         let parsed = parse(
             r#"<button type="button" (change)="onChange()">x</button>"#,
             "change.html",
         );
         assert!(parsed.ok(), "{:?}", parsed.diagnostics);
         let out = emit_gpui(&parsed.template, "change_view");
-        assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+        assert!(out.ok(), "{:?}", out.issues);
         assert!(
-            out.issues
-                .iter()
-                .any(|i| i.message.contains("change") && i.message.contains("click")),
-            "{:?}",
-            out.issues
+            out.code.contains("emit_native_event_call_scoped"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn banana_text_input_emits_keydown() {
+        let parsed = parse(r#"<input type="text" [(value)]="seed" />"#, "banana.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "banana_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(compact.contains("on_key_down"), "{}", out.code);
+        assert!(compact.contains("focusable"), "{}", out.code);
+        assert!(compact.contains("with_simulated_ime"), "{}", out.code);
+        assert!(compact.contains("occlude"), "{}", out.code);
+        assert!(compact.contains("\"input\""), "{}", out.code);
+    }
+
+    #[test]
+    fn text_input_prefers_html_id() {
+        let parsed = parse(
+            r#"<input id="demo-seed-input" type="text" [(value)]="seed" />"#,
+            "seed.html",
+        );
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "seed_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("demo-seed-input"),
+            "expected HTML id as GPUI element id: {}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn checkbox_banana_toggles_on_click() {
+        let parsed = parse(
+            r#"<input type="checkbox" [(checked)]="on" />"#,
+            "check.html",
+        );
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "check_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("\"change\""), "{}", out.code);
+        assert!(
+            out.code.contains("☑") || out.code.contains("☐"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn color_input_opens_picker_not_text_field() {
+        let parsed = parse(
+            r#"<input type="color" [value]="accent" (input)="onColorInput($event)" />"#,
+            "color.html",
+        );
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "color_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("openColorPicker"), "{}", out.code);
+        assert!(out.code.contains("hex_to_gpui_rgb"), "{}", out.code);
+        assert!(
+            !out.code.contains("on_key_down"),
+            "color well must not be a text field: {}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn z_index_wraps_element_in_deferred() {
+        let src = r#"<div class="overlay">hi</div>"#;
+        let parsed = parse(src, "z.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let sheet = compile_scss_to_gpui(".overlay { position: absolute; z-index: 30; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = emit_gpui_with_styles(&parsed.template, "z_view", Some(&sheet));
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("gpui::deferred(") && compact.contains("with_priority(30"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn has_selector_applies_subject_styles_from_child_class_binding() {
+        let src = r#"
+            <div class="color-field">
+              <div [class.color-field__palette--open]="paletteOpen">swatches</div>
+            </div>
+        "#;
+        let parsed = parse(src, "has.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let sheet = compile_scss_to_gpui_best_effort(
+            r"
+            .color-field:has(.color-field__palette--open) {
+              border-color: #ce422b;
+              background: #2a2e39;
+            }
+            ",
+        );
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = emit_gpui_with_styles(&parsed.template, "has_view", Some(&sheet));
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("border_color") && compact.contains("0x00ce_422b"),
+            "expected :has border on subject: {}",
+            out.code
+        );
+        assert!(
+            compact.contains("eval_truthy_scoped"),
+            "expected when(paletteOpen): {}",
+            out.code
         );
     }
 }

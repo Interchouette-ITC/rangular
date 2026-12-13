@@ -1,7 +1,7 @@
 # Demo Leptos (CSR / wasm, Trunk), demo GPUI (native), and demo Tauri (desktop webview).
 
 .PHONY: demo demo-leptos demo-build demo-leptos-build demo-check demo-leptos-check \
-	demo-gpui demo-gpui-build demo-gpui-check \
+	demo-gpui demo-gpui-software demo-gpui-build demo-gpui-check \
 	demo-desktop demo-tauri demo-desktop-build demo-tauri-build
 
 DEMO_LEPTOS := $(ROOT)/demo-leptos
@@ -10,6 +10,9 @@ DEMO_TAURI := $(ROOT)/demo-tauri/src
 TRUNK := env -u NO_COLOR $(HOME)/.cargo/bin/trunk
 DEMO_PORT ?= 4180
 DEMO_ADDR ?= 127.0.0.1
+
+# Soft GPU (old / broken Vulkan): same knobs as InterQuota `ui-software` retry.
+DEMO_GPUI_SOFT_ENV := env -u WGPU_BACKEND LIBGL_ALWAYS_SOFTWARE=1 VK_LOADER_DRIVERS_SELECT='*lvp*'
 
 demo demo-leptos:
 	@if ss -tlnp 2>/dev/null | grep -q ':$(DEMO_PORT) '; then \
@@ -26,6 +29,9 @@ demo-check demo-leptos-check: format-check
 
 demo-gpui:
 	cd $(DEMO_GPUI) && $(CARGO) run --release
+
+demo-gpui-software:
+	cd $(DEMO_GPUI) && $(DEMO_GPUI_SOFT_ENV) $(CARGO) run --release
 
 demo-gpui-build:
 	cd $(DEMO_GPUI) && $(CARGO) build --release

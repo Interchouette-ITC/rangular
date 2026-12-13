@@ -42,20 +42,23 @@ include!(concat!(env!("OUT_DIR"), "/rangular/panel_view.rs"));
 
 ## Binding matrix
 
-| Construct                              | Leptos            | GPUI                                                                                   |
-| -------------------------------------- | ----------------- | -------------------------------------------------------------------------------------- |
-| Text / `{{ expr }}`                    | yes               | yes                                                                                    |
-| Elements                               | HTML tags         | `gpui::div` builders                                                                   |
-| `@if` / `@else`                        | `<Show>`          | `FluentBuilder::when`                                                                  |
-| `@for`                                 | `<For>`           | `.children` from `Host::eval_list`                                                     |
-| `(click)` / curated events             | `on:` + `web_sys` | `.on_click` + `GpuiHost`                                                               |
-| `(input)` / `(change)` / `*Change`     | DOM events        | not lowered yet (`RANG411`); needed for banana writeback                               |
-| `[value]` / `[disabled]` / `[checked]` | DOM props         | mapped (`value` → child text; `disabled` → opacity; `checked` → ☐/☑)                   |
-| Banana `[(x)]`                         | Host get/set      | blocked until `(input)` / `(change)` lower; one-way `[value]` / `[checked]` work today |
-| Pipes                                  | yes               | yes (same expr pipes)                                                                  |
-| `rg-content` / named slots             | `Children` params | `impl IntoElement` params + `.child`                                                   |
-| Component SCSS / `:host`               | CSSOM stylesheet  | SCSS → `StyleRefinement` fluent chain                                                  |
-| Document / `<head>` / SSR / hydration  | yes               | Leptos only (needs a DOM document)                                                     |
+| Construct                              | Leptos            | GPUI                                                                                                            |
+| -------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------- |
+| Text / `{{ expr }}`                    | yes               | yes                                                                                                             |
+| Elements                               | HTML tags         | `gpui::div` builders (special-case `input`, `img`)                                                              |
+| `@if` / `@else`                        | `<Show>`          | `FluentBuilder::when`                                                                                           |
+| `@for`                                 | `<For>`           | `.children` from `Host::eval_list`                                                                              |
+| `(click)` / curated events             | `on:` + `web_sys` | `.on_click` + `GpuiHost`                                                                                        |
+| `(input)` / banana `[(value)]`         | DOM events        | clipped focusable keydown + banana `$bananaSet` (same templates as Leptos)                                      |
+| `(change)` / banana `[(checked)]`      | DOM events        | checkbox click toggles; banana write via `$bananaSet`                                                           |
+| `(load)` / `(error)` / `(focus)`       | DOM events        | accepted (no-op wire); start hosts in fallback where needed                                                     |
+| `[value]` / `[disabled]` / `[checked]` | DOM props         | value → child text (color → fill); disabled → opacity; checked → ☐/☑                                            |
+| `input type="color"`                   | OS color picker   | kit `ColorPicker` (in-app); Palette button keeps leptos 12-swatch strip                                         |
+| `[src]` on `img`                       | DOM               | `gpui::img(...)`                                                                                                |
+| Pipes                                  | yes               | yes (same expr pipes)                                                                                           |
+| `rg-content` / named slots             | `Children` params | `impl IntoElement` params + `.child`                                                                            |
+| Component SCSS / `:host`               | CSSOM stylesheet  | SCSS → `StyleRefinement`; use `compile_scss_to_gpui_best_effort` for rich demo sheets                           |
+| Document / `<head>` / SSR / hydration  | yes               | Leptos only (needs a DOM document)                                                                              |
 
 ## SCSS → GPUI
 
@@ -64,14 +67,14 @@ GPUI has no CSSOM. rangular compiles a supported SCSS subset into style IR
 AOT emitter applies matching declarations as fluent builders (`.p(px(…))`,
 `.bg(rgb(…))`, …).
 
+`compile_scss_to_gpui_best_effort` keeps mapped rules and clears unsupported
+selector/property diagnostics so Leptos demo sheets can contribute styles.
+
 Supported properties include layout (flex, gap, align, justify), box model
 (width/height/margin/padding), paint (background-color, color, opacity, border,
 radius), and text (font-size, font-weight, text-align). `:hover` / `:focus` /
 `:active` are recognized on the style sheet; expand emit coverage as panels need
 them.
-
-Unsupported properties or selectors emit diagnostics (`RANG320`–`RANG323`), not
-silent drops.
 
 ## Projection
 
@@ -88,13 +91,19 @@ generated view. Click handlers clone the handle and `cx.notify` the bound entity
 
 ## CI and display
 
-Interactive `make demo-gpui` needs a GPU/display. CI runs `make demo-gpui-check`
-(compile + clippy) without opening a window.
+Interactive `make demo-gpui` needs a GPU/display. Soft rendering (old GPU):
+
+```bash
+make demo-gpui-software
+```
+
+CI runs `make demo-gpui-check` (compile + clippy) without opening a window.
 
 ## Demo
 
 ```bash
-make demo-gpui        # native window
-make demo-gpui-check  # fmt + clippy
-make demo-gpui-build  # cargo build --release
+make demo-gpui           # native window
+make demo-gpui-software  # Mesa software (InterQuota-style env)
+make demo-gpui-check     # fmt + clippy
+make demo-gpui-build     # cargo build --release
 ```

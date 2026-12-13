@@ -1,11 +1,33 @@
 //! GPUI host handle for AOT-generated native views.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use rangular_expr::{Expr, Host, PipeRegistry, Value, eval_with_pipes};
 use rangular_host::{EventPayload, LoopScope, for_implicit_value};
+
+/// Parse `#rgb` / `#rrggbb` into a `gpui::rgb` payload (`0x00RRGGBB`). Falls back to gray.
+#[must_use]
+pub fn hex_to_gpui_rgb(raw: &str) -> u32 {
+    let hex = raw.trim().trim_start_matches('#');
+    let rgb = match hex.len() {
+        3 => {
+            let mut out = 0u32;
+            for c in hex.chars() {
+                let Some(n) = c.to_digit(16) else {
+                    return 0x0044_4444;
+                };
+                out = (out << 8) | (n * 17);
+            }
+            out
+        }
+        6 => u32::from_str_radix(hex, 16).unwrap_or(0x0044_4444),
+        _ => 0x0044_4444,
+    };
+    rgb & 0x00ff_ffff
+}
 
 /// Host handle for AOT-generated GPUI views.
 ///
@@ -18,6 +40,8 @@ pub struct GpuiHost<H: Host> {
     event: Rc<RefCell<Value>>,
     /// GPUI entity to `cx.notify` after mutations (set from the view constructor).
     entity_id: Rc<Cell<Option<u64>>>,
+    /// Text fields marked for replace-all on the next edit (click / Ctrl+A).
+    text_replace: Rc<RefCell<HashSet<String>>>,
 }
 
 impl<H: Host> Clone for GpuiHost<H> {
@@ -27,6 +51,7 @@ impl<H: Host> Clone for GpuiHost<H> {
             pipes: Arc::clone(&self.pipes),
             event: Rc::clone(&self.event),
             entity_id: Rc::clone(&self.entity_id),
+            text_replace: Rc::clone(&self.text_replace),
         }
     }
 }
@@ -46,6 +71,7 @@ impl<H: Host> GpuiHost<H> {
             pipes,
             event: Rc::new(RefCell::new(Value::Unit)),
             entity_id: Rc::new(Cell::new(None)),
+            text_replace: Rc::new(RefCell::new(HashSet::new())),
         }
     }
 
@@ -58,6 +84,17 @@ impl<H: Host> GpuiHost<H> {
     #[must_use]
     pub fn bound_entity_id(&self) -> Option<u64> {
         self.entity_id.get()
+    }
+
+    /// Mark a text binding so the next key edit replaces the whole value.
+    pub fn mark_text_replace(&self, binding: &str) {
+        self.text_replace.borrow_mut().insert(binding.to_owned());
+    }
+
+    /// Consume replace-all for `binding` (true once after click / Ctrl+A).
+    #[must_use]
+    pub fn take_text_replace(&self, binding: &str) -> bool {
+        self.text_replace.borrow_mut().remove(binding)
     }
 
     /// Evaluates `expr` and returns whether the value is truthy.

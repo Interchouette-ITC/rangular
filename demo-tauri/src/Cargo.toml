@@ -20,3 +20,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-pilot = { version = "0.8", optional = true }
+
+[features]
+default = ["pilot"]
+# Desktop automation for tauri-pilot CLI / MCP (active in debug builds).
+pilot = ["dep:tauri-plugin-pilot"]

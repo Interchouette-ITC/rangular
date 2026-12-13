@@ -9,7 +9,14 @@ use tauri::Manager;
 /// Panics if the Tauri runtime fails to start.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+
+    #[cfg(feature = "pilot")]
+    {
+        builder = builder.plugin(tauri_plugin_pilot::init());
+    }
+
+    builder
         .setup(|app| {
             // Close the window = exit the process (no orphan after Trunk dies).
             if let Some(win) = app.get_webview_window("main") {
