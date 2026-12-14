@@ -14,9 +14,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   See [`GPUI.md`](GPUI.md).
 - Expanded GPUI author documentation: [`GPUI.md`](GPUI.md) (full app guide),
   [`GPUI-SCSS.md`](GPUI-SCSS.md) (style catalog), README GPUI quick start.
+- Best-effort `[style.width]` / `[style.height]` (and min/max) bindings,
+  including `%` / `px` units.
+- Projection factories pass `(item, index, track_key)`; named selects also
+  generate a `*Slots` struct and `*_view_slots` entry.
+- Optional `gpui` feature: `rangular::gpui::once_slot` for single-use native
+  controls in projection slots.
+
+### Changed
+
+- GPUI `@if` emits branch elements directly (no empty wrapper `div` when false).
+- `flex: 1` / `flex: none` and two-value `gap` map to distinct GPUI builders;
+  edge borders (`border-bottom`, …) are supported; strict sheets diagnose
+  unmapped overflow/ellipsis/whitespace and unsupported pseudos (`RANG324`).
+- `rangular-build` with `Backend::Gpui` no longer writes or watches a CSS
+  bundle file.
 
 ### Fixed
 
+- Attribute parse recovery always advances (no hang on malformed bindings such
+  as `[foo.bar]` before `[style.*]` support).
 - Retry crates.io rate limits at the reported reset time during publication,
   with bounded attempts and waiting time.
 

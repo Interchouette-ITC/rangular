@@ -193,7 +193,7 @@ impl DemoRoot {
     }
 }
 
-fn layout_shell_projected_body() -> AnyElement {
+fn layout_shell_projected_body(_item: &str, _index: usize, _track: &str) -> AnyElement {
     // Match leptos `<p>` inside `.layout-shell__stage` (stage SCSS owns type/color).
     gpui::div()
         .child("Projected panel body via rg-content")

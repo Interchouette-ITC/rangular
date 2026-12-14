@@ -26,7 +26,8 @@ Each `src/components/<name>/<name>.html` compiles to
 `OUT_DIR/rangular/<name>_view.rs`. On **Leptos**, matching `<name>.scss` files
 are compiled into the configured stylesheet. On **GPUI**
 (`Config::backend(Backend::Gpui)`), SCSS becomes GPUI style builders inside
-generated views (the CSS output path is not used for component SCSS).
+generated views. The CSS output path is not written or watched; keep a
+placeholder file name for `Config::new` only.
 
 Optional document, head, and body templates are registered with
 `Config::document`, `Config::head`, and `Config::body` (**Leptos only**; GPUI

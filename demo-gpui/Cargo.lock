@@ -5619,6 +5619,7 @@ checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 name = "rangular"
 version = "1.1.0"
 dependencies = [
+ "gpui-kit",
  "rangular-aot",
  "rangular-css",
  "rangular-expr",

@@ -42,6 +42,8 @@ struct Parser<'src> {
     pos: usize,
     diagnostics: Vec<Diagnostic>,
     parse_head_scripts_raw: bool,
+    /// Depth while inside `@if` / `@for` `{ … }` bodies (brace-aware text).
+    control_brace_depth: usize,
 }
 
 impl<'src> Parser<'src> {
@@ -60,6 +62,7 @@ impl<'src> Parser<'src> {
             pos: 0,
             diagnostics: Vec::new(),
             parse_head_scripts_raw,
+            control_brace_depth: 0,
         };
         let mut nodes = Vec::new();
         if let Some(doctype) = p.parse_leading_doctype() {
@@ -347,6 +350,7 @@ impl<'src> Parser<'src> {
     }
 
     fn parse_braced_nodes(&mut self) -> Vec<Node> {
+        self.control_brace_depth += 1;
         let mut depth = 1;
         let mut nodes = Vec::new();
         while self.pos < self.src.len() && depth > 0 {
@@ -388,6 +392,7 @@ impl<'src> Parser<'src> {
                 self.bump();
             }
         }
+        self.control_brace_depth = self.control_brace_depth.saturating_sub(1);
         nodes
     }
 
@@ -408,13 +413,20 @@ impl<'src> Parser<'src> {
     fn parse_text(&mut self) -> Option<Node> {
         let start = self.pos;
         while self.pos < self.src.len() {
-            if self.src[self.pos..].starts_with("{{") || self.src[self.pos..].starts_with("@if") {
+            if self.src[self.pos..].starts_with("{{")
+                || self.src[self.pos..].starts_with("@if")
+                || self.src[self.pos..].starts_with("@for")
+                || self.src[self.pos..].starts_with("@else")
+            {
                 break;
             }
-            if self.src[self.pos..].starts_with("@for") {
-                break;
-            }
+            // Stop at markup. Inside `@if`/`@for` bodies, also stop at `{`/`}`
+            // so plain-text branches do not swallow the closing brace. Outside
+            // control blocks, literal braces stay in the text (`Use {name}`).
             if self.peek() == Some('<') {
+                break;
+            }
+            if self.control_brace_depth > 0 && matches!(self.peek(), Some('{' | '}')) {
                 break;
             }
             self.bump();
@@ -641,21 +653,29 @@ impl<'src> Parser<'src> {
                 if self.src[self.pos..].starts_with("[(") {
                     if let Some(pair) = self.parse_banana_attr(attr_start) {
                         attrs.extend(pair);
+                    } else {
+                        self.recover_failed_attr(attr_start);
                     }
                 } else if let Some(attr) = self.parse_binding_attr(attr_start) {
                     attrs.push(attr);
+                } else {
+                    self.recover_failed_attr(attr_start);
                 }
                 continue;
             }
             if self.peek() == Some('(') {
                 if let Some(attr) = self.parse_event_attr(attr_start) {
                     attrs.push(attr);
+                } else {
+                    self.recover_failed_attr(attr_start);
                 }
                 continue;
             }
             if self.peek() == Some('#') {
                 if let Some(attr) = self.parse_ref_attr(attr_start) {
                     attrs.push(attr);
+                } else {
+                    self.recover_failed_attr(attr_start);
                 }
                 continue;
             }
@@ -668,6 +688,8 @@ impl<'src> Parser<'src> {
                             self.warn(span, format!("unknown structural directive `{name}`"));
                         }
                     }
+                } else {
+                    self.recover_failed_attr(attr_start);
                 }
                 continue;
             }
@@ -678,9 +700,89 @@ impl<'src> Parser<'src> {
                     Span::new(pos(attr_start), pos(self.pos)),
                     "skipped malformed attribute",
                 );
+                self.recover_failed_attr(attr_start);
             }
         }
         (attrs, ng_if, ng_for)
+    }
+
+    /// Skip the rest of a failed attribute so `parse_attrs` always advances.
+    fn recover_failed_attr(&mut self, attr_start: usize) {
+        // Guaranteed progress first. Binding/event/ref parsers already consumed
+        // their opener (`pos > attr_start`). Static failures on a non-name
+        // opener (e.g. `=`) are still at `attr_start` and need this bump.
+        if self.pos <= attr_start {
+            self.bump();
+        }
+        let opener = self.src.get(attr_start..).and_then(|s| s.chars().next());
+        match opener {
+            Some('[') => self.recover_bracket_attr(attr_start, ']'),
+            Some('(') => self.recover_bracket_attr(attr_start, ')'),
+            _ => self.recover_bare_attr(),
+        }
+    }
+
+    fn recover_bracket_attr(&mut self, attr_start: usize, closer: char) {
+        // If the failed parse already consumed through the closer, do not scan
+        // forward for another one (that would eat following attrs).
+        let already_closed = self
+            .src
+            .get(attr_start..self.pos)
+            .is_some_and(|s| s.contains(closer));
+        if !already_closed {
+            while let Some(ch) = self.peek() {
+                if matches!(ch, '>' | '/') {
+                    break;
+                }
+                if ch == '"' || ch == '\'' {
+                    let _ = self.read_quoted();
+                    continue;
+                }
+                if ch == closer {
+                    self.bump();
+                    break;
+                }
+                self.bump();
+            }
+        }
+        self.skip_ws();
+        if self.peek() != Some('=') {
+            return;
+        }
+        self.bump();
+        self.skip_ws();
+        if matches!(self.peek(), Some('"' | '\'')) {
+            let _ = self.read_quoted();
+            return;
+        }
+        if closer != ']' {
+            return;
+        }
+        while let Some(ch) = self.peek() {
+            if matches!(
+                ch,
+                ' ' | '\t' | '\r' | '\n' | '\u{000c}' | '>' | '/' | '[' | '(' | '*' | '#' | '@'
+            ) {
+                break;
+            }
+            self.bump();
+        }
+    }
+
+    fn recover_bare_attr(&mut self) {
+        while let Some(ch) = self.peek() {
+            if matches!(
+                ch,
+                ' ' | '\t' | '\r' | '\n' | '\u{000c}' | '>' | '/' | '[' | '(' | '*' | '#' | '@'
+            ) {
+                break;
+            }
+            if ch == '"' || ch == '\'' {
+                let _ = self.read_quoted();
+                break;
+            }
+            self.bump();
+        }
     }
 
     fn parse_binding_attr(&mut self, start: usize) -> Option<Attr> {
@@ -689,10 +791,16 @@ impl<'src> Parser<'src> {
             "attr"
         } else if self.consume("class.") {
             "class"
+        } else if self.consume("style.") {
+            "style"
         } else {
             "prop"
         };
-        let name = self.read_attr_name()?;
+        let name = if kind == "style" {
+            self.read_style_binding_name()?
+        } else {
+            self.read_attr_name()?
+        };
         if self.peek() != Some(']') {
             self.error(self.span_here(), "expected ']'");
             return None;
@@ -715,6 +823,11 @@ impl<'src> Parser<'src> {
         match kind {
             "attr" => Some(Attr::Attribute { name, expr, span }),
             "class" => Some(Attr::Class { name, expr, span }),
+            "style" => Some(Attr::Property {
+                name: format!("style.{name}"),
+                expr,
+                span,
+            }),
             _ => Some(Attr::Property { name, expr, span }),
         }
     }
@@ -1002,6 +1115,23 @@ impl<'src> Parser<'src> {
         }
     }
 
+    /// `width`, `width.px`, or `width.%` after a `[style.` prefix.
+    fn read_style_binding_name(&mut self) -> Option<String> {
+        let start = self.pos;
+        while matches!(
+            self.peek(),
+            Some('a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' | '%')
+        ) {
+            self.bump();
+        }
+        if start == self.pos {
+            self.error(self.span_here(), "expected style property name");
+            None
+        } else {
+            Some(self.src[start..self.pos].to_owned())
+        }
+    }
+
     fn read_ident(&mut self) -> Option<String> {
         self.skip_ws();
         let start = self.pos;
@@ -1160,6 +1290,7 @@ mod coverage_edges {
             pos: 0,
             diagnostics: Vec::new(),
             parse_head_scripts_raw: false,
+            control_brace_depth: 0,
         };
         assert!(p.parse_text().is_none());
     }
@@ -1172,6 +1303,7 @@ mod coverage_edges {
             pos: 0,
             diagnostics: Vec::new(),
             parse_head_scripts_raw: false,
+            control_brace_depth: 0,
         };
         p.consume_close_tag("div");
         assert_eq!(p.pos, 0);
@@ -1186,6 +1318,7 @@ mod coverage_edges {
             pos: 0,
             diagnostics: Vec::new(),
             parse_head_scripts_raw: false,
+            control_brace_depth: 0,
         };
         p.consume_close_tag("span");
         assert_eq!(p.pos, 0);
@@ -1366,6 +1499,7 @@ mod coverage_edges {
             pos: 0,
             diagnostics: Vec::new(),
             parse_head_scripts_raw: true,
+            control_brace_depth: 0,
         };
 
         assert_eq!(parser.json_ld_interpolation_offset(0, source.len()), None);
@@ -1407,6 +1541,7 @@ mod coverage_edges {
                 pos: 0,
                 diagnostics: Vec::new(),
                 parse_head_scripts_raw: true,
+                control_brace_depth: 0,
             };
             assert!(
                 !parser.is_script_close_at(0),

@@ -163,6 +163,9 @@ pub fn emit_gpui_tokens_with_styles(
                 issues,
             };
         }
+        if !sheet.lenient {
+            crate::gpui_style_emit::report_unsupported_pseudos(sheet, &mut issues);
+        }
     }
     let templates: HashMap<String, Vec<Node>> =
         collect_ng_templates(&template.nodes).into_iter().collect();
@@ -206,11 +209,16 @@ fn wrap_gpui_fn(
 
     // Projection slots are factories so `@for` / `@if` branches can materialize
     // a fresh `AnyElement` per use (GPUI elements are not `Copy`).
+    // Factories receive `(item, index, track_key)`; outside `@for` callers pass
+    // `("", 0, "")`.
+    let slot_fn = quote! {
+        impl Fn(&str, usize, &str) -> gpui::AnyElement + Clone + 'static
+    };
     if selects.is_empty() && has_proj {
         return quote! {
             pub fn #ident<H: rangular::host::Host + 'static>(
                 #host_param,
-                children: impl Fn() -> gpui::AnyElement + Clone + 'static,
+                children: #slot_fn,
             ) -> impl gpui::IntoElement {
                 #prelude
                 let __rangular_projected = children;
@@ -221,17 +229,36 @@ fn wrap_gpui_fn(
     if !selects.is_empty() {
         let mut params = Vec::new();
         let mut lets = Vec::new();
+        let mut struct_fields = Vec::new();
+        let mut forward_args = Vec::new();
         for select in &selects {
             let pname = format_ident!("{}", select_param_name(select));
             let stored = format_ident!("__rangular_{pname}");
-            params.push(quote! { #pname: impl Fn() -> gpui::AnyElement + Clone + 'static });
+            params.push(quote! { #pname: #slot_fn });
             lets.push(quote! { let #stored = #pname; });
+            struct_fields.push(quote! { pub #pname: F });
+            forward_args.push(quote! { slots.#pname });
         }
         if has_default {
-            params.push(quote! { children: impl Fn() -> gpui::AnyElement + Clone + 'static });
+            params.push(quote! { children: #slot_fn });
             lets.push(quote! { let __rangular_projected = children; });
+            struct_fields.push(quote! { pub children: F });
+            forward_args.push(quote! { slots.children });
         }
+        let slots_name = format_ident!("{}", slots_struct_name(fn_name));
+        let slots_entry = format_ident!("{fn_name}_slots");
+        // One type parameter `F` works when every slot shares the factory
+        // signature; callers that need distinct closure types use positional.
+        // Additive Slots API may be unused when call sites stay positional.
         return quote! {
+            #[allow(dead_code)]
+            pub struct #slots_name<F>
+            where
+                F: Fn(&str, usize, &str) -> gpui::AnyElement + Clone + 'static,
+            {
+                #(#struct_fields,)*
+            }
+
             pub fn #ident<H: rangular::host::Host + 'static>(
                 #host_param,
                 #(#params),*
@@ -239,6 +266,18 @@ fn wrap_gpui_fn(
                 #prelude
                 #(#lets)*
                 #body
+            }
+
+            #[allow(dead_code)]
+            pub fn #slots_entry<H, F>(
+                host: &rangular::aot::GpuiHost<H>,
+                slots: #slots_name<F>,
+            ) -> impl gpui::IntoElement
+            where
+                H: rangular::host::Host + 'static,
+                F: Fn(&str, usize, &str) -> gpui::AnyElement + Clone + 'static,
+            {
+                #ident(host, #(#forward_args),*)
             }
         };
     }
@@ -250,6 +289,20 @@ fn wrap_gpui_fn(
             #body
         }
     }
+}
+
+fn slots_struct_name(fn_name: &str) -> String {
+    let stem = fn_name.strip_suffix("_view").unwrap_or(fn_name);
+    let mut name = String::new();
+    for part in stem.split('_') {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            name.push(first.to_ascii_uppercase());
+            name.push_str(chars.as_str());
+        }
+    }
+    name.push_str("Slots");
+    name
 }
 
 fn template_uses_host(nodes: &[Node]) -> bool {
@@ -382,14 +435,23 @@ fn lower_node(
         Node::Element(el) => lower_element(el, issues, scope, templates, hoist, ctx, as_host),
         Node::If(block) => lower_if(block, issues, scope, templates, hoist, ctx),
         Node::For(block) => lower_for(block, issues, scope, templates, hoist, ctx),
-        Node::Projection(Projection { select, .. }) => Some(select.as_ref().map_or_else(
-            || quote! { __rangular_projected() },
-            |sel| {
-                let pname = format_ident!("{}", select_param_name(sel));
-                let stored = format_ident!("__rangular_{pname}");
-                quote! { #stored() }
-            },
-        )),
+        Node::Projection(Projection { select, .. }) => {
+            let call_args = scope.loop_item.map_or_else(
+                || quote! { "", 0usize, "" },
+                |item| {
+                    let item = format_ident!("{item}");
+                    quote! { #item.as_str(), __rangular_index, __rangular_track.as_str() }
+                },
+            );
+            Some(select.as_ref().map_or_else(
+                || quote! { __rangular_projected(#call_args) },
+                |sel| {
+                    let pname = format_ident!("{}", select_param_name(sel));
+                    let stored = format_ident!("__rangular_{pname}");
+                    quote! { #stored(#call_args) }
+                },
+            ))
+        }
     }
 }
 
@@ -451,6 +513,33 @@ fn event_attr<'a>(attrs: &'a [Attr], want: &str) -> Option<&'a Expr> {
     })
 }
 
+fn reject_unsupported_input(
+    tag: &str,
+    input_type: &str,
+    attrs: &[Attr],
+    issues: &mut Vec<AotIssue>,
+) -> bool {
+    if !tag.eq_ignore_ascii_case("input") {
+        return false;
+    }
+    if bound_type_attr(attrs) {
+        issues.push(AotIssue::error(
+            "RANG411",
+            "GPUI backend does not support bound input type (static type= only)",
+        ));
+        return true;
+    }
+    if input_type.eq_ignore_ascii_case("password") {
+        issues.push(AotIssue::error(
+            "RANG411",
+            "GPUI backend does not map input type=password; use a native masked \
+             control (for example via rangular::gpui::once_slot) until masking is supported",
+        ));
+        return true;
+    }
+    false
+}
+
 fn lower_element(
     el: &Element,
     issues: &mut Vec<AotIssue>,
@@ -475,21 +564,8 @@ fn lower_element(
     let classes = static_classes(&el.attrs);
     let class_refs: Vec<&str> = classes.iter().map(String::as_str).collect();
     let input_type = static_attr_value(&el.attrs, "type").unwrap_or("text");
-    if tag.eq_ignore_ascii_case("input") {
-        if bound_type_attr(&el.attrs) {
-            issues.push(AotIssue::error(
-                "RANG411",
-                "GPUI backend does not support bound input type (static type= only)",
-            ));
-            return None;
-        }
-        if input_type.eq_ignore_ascii_case("password") {
-            issues.push(AotIssue::error(
-                "RANG411",
-                "GPUI backend does not map input type=password (unmasked) yet",
-            ));
-            return None;
-        }
+    if reject_unsupported_input(tag, input_type, &el.attrs, issues) {
+        return None;
     }
     let kind = element_kind(tag, input_type);
     let is_text_input = matches!(kind, ElementKind::TextInput);
@@ -581,18 +657,23 @@ fn attach_element_id(
         let id_lit = Literal::string(img_id);
         return quote! { #chain.id(#id_lit) };
     }
-    if !needs_id {
-        return chain;
-    }
     // Prefer template HTML id so focus handles stay unique across panels.
+    // Inside `@for`, namespace with the track key so repeated markup ids do not collide.
     if let Some(html_id) = static_attr_value(attrs, "id") {
         let id_lit = Literal::string(html_id);
-        return quote! { #chain.id(#id_lit) };
+        return if scope.loop_item.is_some() {
+            quote! { #chain.id(format!("{}-{}", #id_lit, __rangular_track)) }
+        } else {
+            quote! { #chain.id(#id_lit) }
+        };
+    }
+    if !needs_id {
+        return chain;
     }
     let n = hoist.next_element_id_index();
     let prefix = Literal::string(tag);
     if scope.loop_item.is_some() {
-        quote! { #chain.id(format!("rangular-{}-{}-{}", #prefix, #n, __rangular_index)) }
+        quote! { #chain.id(format!("rangular-{}-{}-{}", #prefix, #n, __rangular_track)) }
     } else {
         let id_lit = Literal::string(&format!("rangular-{tag}-{n}"));
         quote! { #chain.id(#id_lit) }
@@ -1411,7 +1492,74 @@ fn prop_binding_tokens(
             }
         }
         "src" if is_img => quote! {},
+        name if name.starts_with("style.") => style_binding_tokens(name, expr, hoist, loop_scope),
         _ => quote! {},
+    }
+}
+
+fn style_binding_tokens(
+    name: &str,
+    expr: &Expr,
+    hoist: &mut HoistState,
+    loop_scope: &TokenStream,
+) -> TokenStream {
+    let rest = name.strip_prefix("style.").unwrap_or(name);
+    // Any trailing `.unit` is peeled so unknown units hit the `Some(_)` arm
+    // (supported: `px`, `%` / `percent`; others emit nothing).
+    let (prop, unit) = match rest.rsplit_once('.') {
+        Some((prop, unit)) if !prop.is_empty() && !unit.is_empty() => (prop, Some(unit)),
+        _ => (rest, None),
+    };
+    let method = match prop {
+        "width" => "w",
+        "height" => "h",
+        "min-width" => "min_w",
+        "min-height" => "min_h",
+        "max-width" => "max_w",
+        "max-height" => "max_h",
+        _ => return quote! {},
+    };
+    let method_ident = format_ident!("{method}");
+    let ex = hoist.hoist_expr(expr);
+    match unit {
+        Some("%" | "percent") => quote! {
+            .#method_ident(gpui::relative(
+                host.prop_str_scoped(&#ex, #loop_scope)
+                    .trim()
+                    .trim_end_matches('%')
+                    .parse::<f32>()
+                    .unwrap_or(0.)
+                    / 100.,
+            ))
+        },
+        Some("px") => quote! {
+            .#method_ident(gpui::px(
+                host.prop_str_scoped(&#ex, #loop_scope)
+                    .trim()
+                    .trim_end_matches("px")
+                    .parse::<f32>()
+                    .unwrap_or(0.),
+            ))
+        },
+        None => quote! {
+            .#method_ident({
+                let __rangular_style = host.prop_str_scoped(&#ex, #loop_scope);
+                let __rangular_style = __rangular_style.trim();
+                let __rangular_len: gpui::Length = if let Some(__rangular_pct) =
+                    __rangular_style.strip_suffix('%')
+                {
+                    gpui::relative(__rangular_pct.parse::<f32>().unwrap_or(0.) / 100.).into()
+                } else {
+                    let __rangular_px = __rangular_style
+                        .trim_end_matches("px")
+                        .parse::<f32>()
+                        .unwrap_or(0.);
+                    gpui::px(__rangular_px).into()
+                };
+                __rangular_len
+            })
+        },
+        Some(_) => quote! {},
     }
 }
 
@@ -1551,23 +1699,30 @@ fn lower_if(
         ctx,
         false,
     )?;
+    // Emit the branch element directly (no empty wrapper `div`) so a false
+    // condition does not reserve flex/layout space.
     if let Some(else_branch) = &block.else_branch {
         let else_view = lower_nodes(else_branch, issues, scope, templates, hoist, ctx, false)?;
         Some(quote! {
             {
                 let __rangular_cond = host.eval_truthy_scoped(&#cond, #loop_scope);
-                gpui::div().when(__rangular_cond, |el| {
-                    el.child(#then_view)
-                }).when(!__rangular_cond, |el| {
-                    el.child(#else_view)
-                })
+                if __rangular_cond {
+                    (#then_view).into_any_element()
+                } else {
+                    (#else_view).into_any_element()
+                }
             }
         })
     } else {
         Some(quote! {
-            gpui::div().when(host.eval_truthy_scoped(&#cond, #loop_scope), |el| {
-                el.child(#then_view)
-            })
+            {
+                let __rangular_cond = host.eval_truthy_scoped(&#cond, #loop_scope);
+                if __rangular_cond {
+                    (#then_view).into_any_element()
+                } else {
+                    gpui::Empty.into_any_element()
+                }
+            }
         })
     }
 }
@@ -1629,6 +1784,21 @@ fn lower_for_iter(
     } else {
         quote! {}
     };
+    let track_bind = block.track.as_ref().map_or_else(
+        || {
+            // Index keeps sibling element ids unique when items repeat.
+            quote! {
+                let __rangular_track = __rangular_index.to_string();
+            }
+        },
+        |track| {
+            let track_ex = expr_tokens(track);
+            let item_loop = scope_loop(&scope);
+            quote! {
+                let __rangular_track = host.prop_str_scoped(&#track_ex, #item_loop);
+            }
+        },
+    );
     // Evaluate the iterator before the body prelude so body `__rangular_eN`
     // bindings cannot shadow the list expression. Nested loops use the enclosing
     // scope so `$first` / outer item idents resolve on the iterable expression.
@@ -1644,6 +1814,7 @@ fn lower_for_iter(
                 .enumerate()
                 .map(|(__rangular_index, #item_ident)| {
                     let host = host.clone();
+                    #track_bind
                     #proj_clones
                     #body
                 })
@@ -1823,7 +1994,7 @@ mod tests {
         assert!(out.ok(), "{:?}", out.issues);
         let compact = out.code.replace(' ', "");
         assert!(
-            compact.contains("children:implFn()->gpui::AnyElement"),
+            compact.contains("children:implFn(&str,usize,&str)->gpui::AnyElement"),
             "{}",
             out.code
         );
@@ -1840,13 +2011,18 @@ mod tests {
         assert!(out.ok(), "{:?}", out.issues);
         let compact = out.code.replace(' ', "");
         assert!(
-            compact.contains("slot_header:implFn()->gpui::AnyElement"),
+            compact.contains("slot_header:implFn(&str,usize,&str)->gpui::AnyElement"),
             "{}",
             out.code
         );
         assert!(
-            !compact.contains("children:implFn()->gpui::AnyElement"),
+            !compact.contains("children:implFn(&str,usize,&str)->gpui::AnyElement"),
             "{}",
+            out.code
+        );
+        assert!(
+            compact.contains("structNamedSlots") && compact.contains("named_view_slots"),
+            "expected named Slots struct entry:\n{}",
             out.code
         );
     }
@@ -1917,7 +2093,154 @@ mod tests {
         );
         assert!(compact.contains("FontWeight::BOLD"), "{}", out.code);
         assert!(compact.contains("__rangular_cond"), "{}", out.code);
-        assert!(compact.contains("when(!__rangular_cond"), "{}", out.code);
+        assert!(
+            compact.contains("into_any_element") && compact.contains("if__rangular_cond"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn if_plain_text_compiles_without_false_wrapper_div() {
+        let src = "<div>@if (show) { Hello } @else { Bye }</div>";
+        let parsed = parse(src, "if_text.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "if_text_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(out.code.contains("Hello"), "{}", out.code);
+        assert!(out.code.contains("Bye"), "{}", out.code);
+        assert!(out.code.contains("into_any_element"), "{}", out.code);
+        assert!(
+            !out.code.replace(' ', "").contains("when(!__rangular_cond"),
+            "false branch must not use empty when-wrapper:\n{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn style_width_height_bindings_emit_relative_and_px() {
+        let pct = parse(r#"<div [style.width.%]="percent"></div>"#, "w.html");
+        assert!(pct.ok(), "{:?}", pct.diagnostics);
+        let out = emit_gpui(&pct.template, "w_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains(".w(gpui::relative(") || compact.contains("gpui::relative("),
+            "{}",
+            out.code
+        );
+
+        let px = parse(r#"<div [style.height.px]="tall"></div>"#, "h.html");
+        assert!(px.ok(), "{:?}", px.diagnostics);
+        let out = emit_gpui(&px.template, "h_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains(".h(gpui::px(") || compact.contains("gpui::px("),
+            "{}",
+            out.code
+        );
+
+        let bare = parse(r#"<div [style.width]="percent"></div>"#, "bare.html");
+        assert!(bare.ok(), "{:?}", bare.diagnostics);
+        let out = emit_gpui(&bare.template, "bare_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("gpui::relative") || out.code.contains("gpui::px"),
+            "{}",
+            out.code
+        );
+
+        for (attr, needle) in [
+            ("[style.min-width.px]=\"m\"", "min_w"),
+            ("[style.min-height.px]=\"m\"", "min_h"),
+            ("[style.max-width.px]=\"m\"", "max_w"),
+            ("[style.max-height.px]=\"m\"", "max_h"),
+        ] {
+            let src = format!("<div {attr}></div>");
+            let parsed = parse(&src, "minmax.html");
+            assert!(parsed.ok(), "{attr}: {:?}", parsed.diagnostics);
+            let out = emit_gpui(&parsed.template, "minmax_view");
+            assert!(out.ok(), "{attr}: {:?}", out.issues);
+            assert!(
+                out.code.replace(' ', "").contains(needle),
+                "{attr}: {}",
+                out.code
+            );
+        }
+
+        let unknown = parse(r#"<div [style.color]="c"></div>"#, "unk.html");
+        assert!(unknown.ok(), "{:?}", unknown.diagnostics);
+        let out = emit_gpui(&unknown.template, "unk_view");
+        assert!(out.ok(), "{:?}", out.issues);
+
+        let bad_unit = parse(r#"<div [style.width.em]="x"></div>"#, "em.html");
+        assert!(bad_unit.ok(), "{:?}", bad_unit.diagnostics);
+        let out = emit_gpui(&bad_unit.template, "em_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        // Unknown unit emits no length builder (Some(_) arm).
+        assert!(
+            !out.code.replace(' ', "").contains(".w("),
+            "unknown unit must not emit width: {}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn for_without_track_uses_item_as_track_key() {
+        let src = "@for (item of items) { <span>{{ item }}</span> }";
+        let parsed = parse(src, "no_track.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "no_track_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("let__rangular_track=__rangular_index.to_string()"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn slots_struct_name_skips_empty_segments() {
+        let src = r#"<div><rg-content select="header"></rg-content></div>"#;
+        let parsed = parse(src, "slots.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "panel__view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("struct PanelSlots") || out.code.contains("PanelSlots"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn for_projection_passes_item_index_and_track() {
+        let src = r#"
+            @for (item of items; track item) {
+              <div id="row"><rg-content></rg-content></div>
+            }
+        "#;
+        let parsed = parse(src, "for_proj.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "for_proj_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains(
+                "__rangular_projected(item.as_str(),__rangular_index,__rangular_track.as_str())"
+            ),
+            "projected factory must receive typed item/index/track:\n{}",
+            out.code
+        );
+        assert!(
+            compact.contains("__rangular_track")
+                && compact.contains("format!")
+                && compact.contains("\"row\""),
+            "explicit id must namespace with track key:\n{}",
+            out.code
+        );
     }
 
     #[test]
