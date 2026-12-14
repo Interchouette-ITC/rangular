@@ -2147,6 +2147,63 @@ mod tests {
             "{}",
             out.code
         );
+
+        for (attr, needle) in [
+            ("[style.min-width.px]=\"m\"", "min_w"),
+            ("[style.min-height.px]=\"m\"", "min_h"),
+            ("[style.max-width.px]=\"m\"", "max_w"),
+            ("[style.max-height.px]=\"m\"", "max_h"),
+        ] {
+            let src = format!("<div {attr}></div>");
+            let parsed = parse(&src, "minmax.html");
+            assert!(parsed.ok(), "{attr}: {:?}", parsed.diagnostics);
+            let out = emit_gpui(&parsed.template, "minmax_view");
+            assert!(out.ok(), "{attr}: {:?}", out.issues);
+            assert!(
+                out.code.replace(' ', "").contains(needle),
+                "{attr}: {}",
+                out.code
+            );
+        }
+
+        let unknown = parse(r#"<div [style.color]="c"></div>"#, "unk.html");
+        assert!(unknown.ok(), "{:?}", unknown.diagnostics);
+        let out = emit_gpui(&unknown.template, "unk_view");
+        assert!(out.ok(), "{:?}", out.issues);
+
+        let bad_unit = parse(r#"<div [style.width.em]="x"></div>"#, "em.html");
+        assert!(bad_unit.ok(), "{:?}", bad_unit.diagnostics);
+        let out = emit_gpui(&bad_unit.template, "em_view");
+        assert!(out.ok(), "{:?}", out.issues);
+    }
+
+    #[test]
+    fn for_without_track_uses_item_as_track_key() {
+        let src = "@for (item of items) { <span>{{ item }}</span> }";
+        let parsed = parse(src, "no_track.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "no_track_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("let__rangular_track=item.clone()"),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn slots_struct_name_skips_empty_segments() {
+        let src = r#"<div><rg-content select="header"></rg-content></div>"#;
+        let parsed = parse(src, "slots.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "panel__view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("struct PanelSlots") || out.code.contains("PanelSlots"),
+            "{}",
+            out.code
+        );
     }
 
     #[test]

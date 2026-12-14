@@ -761,6 +761,103 @@ fn if_plain_text_branches_parse() {
 }
 
 #[test]
+fn recover_failed_attr_advances_for_binding_event_ref_and_static() {
+    fn has_id(parsed: &rangular_parser::Parsed, want: &str) -> bool {
+        let Some(Node::Element(el)) = parsed.template.nodes.first() else {
+            return false;
+        };
+        el.attrs.iter().any(
+            |a| matches!(a, Attr::Static { name, value: Some(v), .. } if name == "id" && v == want),
+        )
+    }
+
+    // Quote inside `[…]` before `]`, then following attrs preserved.
+    let binding_quote = parse(r#"<div [x="y"] id="ok"></div>"#, "bq.html");
+    assert!(
+        binding_quote
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("expected ']'")),
+        "{:?}",
+        binding_quote.diagnostics
+    );
+    assert!(has_id(&binding_quote, "ok"), "{:?}", binding_quote.template);
+
+    // After `]`, unquoted `=` value recovery.
+    let unquoted = parse(r#"<div [foo.bar]=x id="u"></div>"#, "u.html");
+    assert!(
+        unquoted
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("expected ']'")),
+        "{:?}",
+        unquoted.diagnostics
+    );
+    assert!(has_id(&unquoted, "u"), "{:?}", unquoted.template);
+
+    // Invalid event name then `)="…"` recovery (quote after `)`).
+    let bang_event = parse(r#"<div (!)="noop()" id="e"></div>"#, "ee.html");
+    assert!(has_id(&bang_event, "e"), "{:?}", bang_event.template);
+
+    // Quote inside `(…)` before `)`.
+    let event_quote = parse(r#"<div (click="x") id="eq"></div>"#, "eq.html");
+    assert!(
+        event_quote
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("expected ')'")),
+        "{:?}",
+        event_quote.diagnostics
+    );
+    assert!(has_id(&event_quote, "eq"), "{:?}", event_quote.template);
+
+    // Event that ends at tag boundary (no `)`).
+    let open_event = parse(r#"<div (click id="kept"></div>"#, "oe.html");
+    assert!(
+        open_event.diagnostics.iter().any(|d| !d.message.is_empty()),
+        "{:?}",
+        open_event.diagnostics
+    );
+
+    // Ref without a name (`#` branch → non-bracket recovery; no diagnostic).
+    let reff = parse(r#"<div # id="r"></div>"#, "r.html");
+    assert!(has_id(&reff, "r"), "{:?}", reff.template);
+
+    // Static `=` without a name; quote in the generic recovery path.
+    let static_attr = parse(r#"<div =junk id="s"></div>"#, "s.html");
+    assert!(
+        static_attr
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("malformed")),
+        "{:?}",
+        static_attr.diagnostics
+    );
+    assert!(has_id(&static_attr, "s"), "{:?}", static_attr.template);
+    let quoted_recover = parse(r#"<div ="bar" id="qs"></div>"#, "qs.html");
+    assert!(
+        quoted_recover
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("malformed")),
+        "{:?}",
+        quoted_recover.diagnostics
+    );
+
+    // Empty `[style.]` name (style property diagnostic).
+    let empty_style = parse(r#"<div [style.]="x" id="es"></div>"#, "es.html");
+    assert!(
+        empty_style
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("style property") || d.message.contains("expected")),
+        "{:?}",
+        empty_style.diagnostics
+    );
+    assert!(has_id(&empty_style, "es"), "{:?}", empty_style.template);
+}
+
+#[test]
 fn style_width_binding_parses_and_preserves_following_attrs() {
     let parsed = parse(
         r#"<div [style.width]="percent" id="meter" [class.dark]="on"></div>"#,

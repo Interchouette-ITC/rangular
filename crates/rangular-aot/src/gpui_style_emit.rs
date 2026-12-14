@@ -1267,4 +1267,113 @@ mod tests {
         );
         assert!(issues.iter().any(|i| i.code == "RANG324"));
     }
+
+    #[test]
+    fn unsupported_pseudos_report_rang324_once_each() {
+        let sheet = compile_scss_to_gpui(
+            "div:hover { color: #fff; } div:focus { color: #eee; } \
+             button:active { color: #ddd; } span:hover { color: #ccc; }",
+        );
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let mut issues = Vec::new();
+        report_unsupported_pseudos(&sheet, &mut issues);
+        let msgs: Vec<_> = issues
+            .iter()
+            .filter(|i| i.code == "RANG324")
+            .map(|i| i.message.as_str())
+            .collect();
+        assert_eq!(msgs.len(), 3, "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains(":hover")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains(":focus")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains(":active")), "{msgs:?}");
+    }
+
+    #[test]
+    fn row_column_gap_and_flex_auto_initial() {
+        let row = decl_tokens(&GpuiDecl {
+            property: "row-gap".into(),
+            value: "8px".into(),
+        })
+        .expect("row-gap")
+        .to_string();
+        assert!(row.contains("gap_y"), "{row}");
+        let col = decl_tokens(&GpuiDecl {
+            property: "column-gap".into(),
+            value: "12px".into(),
+        })
+        .expect("column-gap")
+        .to_string();
+        assert!(col.contains("gap_x"), "{col}");
+        let auto = decl_tokens(&GpuiDecl {
+            property: "flex".into(),
+            value: "auto".into(),
+        })
+        .expect("flex auto")
+        .to_string();
+        assert!(auto.contains("flex_auto"), "{auto}");
+        let initial = decl_tokens(&GpuiDecl {
+            property: "flex".into(),
+            value: "initial".into(),
+        })
+        .expect("flex initial")
+        .to_string();
+        assert!(initial.contains("flex_initial"), "{initial}");
+        assert!(
+            decl_tokens(&GpuiDecl {
+                property: "flex".into(),
+                value: "2 2 10%".into(),
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn edge_borders_cover_width_variants_and_sides() {
+        for (prop, method) in [
+            ("border-top", "border_t"),
+            ("border-right", "border_r"),
+            ("border-left", "border_l"),
+        ] {
+            let tokens = decl_tokens(&GpuiDecl {
+                property: prop.into(),
+                value: "1px solid #abcdef".into(),
+            })
+            .unwrap_or_else(|| panic!("{prop}"))
+            .to_string();
+            assert!(tokens.contains(method), "{prop}: {tokens}");
+        }
+        let none = decl_tokens(&GpuiDecl {
+            property: "border-bottom".into(),
+            value: "none".into(),
+        })
+        .expect("border none")
+        .to_string();
+        assert!(none.contains("border_b_0"), "{none}");
+        let two = decl_tokens(&GpuiDecl {
+            property: "border-bottom".into(),
+            value: "2px".into(),
+        })
+        .expect("border 2")
+        .to_string();
+        assert!(two.contains("border_b_2"), "{two}");
+        let four = decl_tokens(&GpuiDecl {
+            property: "border-top".into(),
+            value: "4px solid".into(),
+        })
+        .expect("border 4")
+        .to_string();
+        assert!(four.contains("border_t_4"), "{four}");
+        let custom = decl_tokens(&GpuiDecl {
+            property: "border-left".into(),
+            value: "3px".into(),
+        })
+        .expect("border 3")
+        .to_string();
+        assert!(
+            custom.contains("border_l") && custom.contains('3'),
+            "{custom}"
+        );
+        let bare = border_shorthand_tokens("1px solid").expect("shorthand width only");
+        assert_ne!(bare.to_string(), "");
+    }
 }
