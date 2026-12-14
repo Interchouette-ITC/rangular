@@ -42,7 +42,7 @@ impl Host for LayoutShellHost {
 
 pub fn layout_shell_panel(
     host: &GpuiHost<LayoutShellHost>,
-    body: impl Fn() -> gpui::AnyElement + Clone + 'static,
+    body: impl Fn(&str, usize, &str) -> gpui::AnyElement + Clone + 'static,
 ) -> impl IntoElement {
     layout_shell_view(host, body)
 }

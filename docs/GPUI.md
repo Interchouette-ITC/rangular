@@ -202,18 +202,20 @@ platform differences. **Leptos-only** is rejected or N/A on GPUI.
 | --- | --- | --- |
 | Text / `{{ expr }}` | yes | yes |
 | Elements | HTML tags | `gpui::div` (special cases: `input`, `img`) |
-| `@if` / `@else` | `<Show>` | `FluentBuilder::when` |
-| `@for` | `<For>` | `.children` from `Host::eval_list` |
+| `@if` / `@else` | `<Show>` | branch `IntoElement` / `gpui::Empty` (no empty wrapper gap) |
+| `@for` | `<For>` | `.children` from `Host::eval_list`; track key for element ids |
 | `(click)` | DOM | `.on_click` + `GpuiHost` |
 | `(input)` + banana `[(value)]` on text inputs | DOM | focusable div + keydown + `$bananaSet` |
 | `(change)` + banana `[(checked)]` on checkbox | DOM | click toggle + `$bananaSet` |
 | `(load)` / `(error)` / `(focus)` | DOM | parsed; wire is minimal or host-driven |
 | Other `(event)` names on elements | DOM | **compile error** `RANG411` |
 | `[value]` / `[disabled]` / `[checked]` | DOM | mapped (text/color/checkbox semantics) |
+| `[style.width]` / `[style.height]` (optional `.px` / `.%`) | DOM | length → `gpui::px` / `gpui::relative` |
+| `input type="password"` | DOM | **`RANG411`**; use a native masked control + `once_slot` |
 | `input type="color"` | OS picker | **Partial:** kit `ColorPicker` in demo shell |
 | `[src]` on `img` | DOM | `gpui::img` + asset path |
 | Pipes | yes | yes |
-| `rg-content` / named slots | `Children` | `impl IntoElement` closures + `.child` |
+| `rg-content` / named slots | `Children` | `Fn(&str, usize, &str) -> AnyElement` factories + optional `*Slots` struct |
 | `ng-template` / `*ngTemplateOutlet` | yes | yes; bad ref → `RANG402` |
 | Component SCSS / `:host` | CSSOM file | fluent builders at AOT |
 | Document / `<head>` / SSR / hydration | yes | **Leptos-only** (`RANG410` if head mode) |
@@ -229,7 +231,8 @@ working build.
 | Code | Meaning | What you do |
 | --- | --- | --- |
 | **RANG410** | GPUI backend used with **head/document** compile mode | Use Leptos for `<head>` / SSR document templates. Normal GPUI apps never hit this. |
-| **RANG411** | Template uses an **output/event** GPUI does not lower yet (e.g. `(keyup)` on a `div`) | Change the template to a supported binding, or extend `lower/gpui.rs` in the crate. |
+| **RANG411** | Unsupported GPUI event/control (e.g. `(keyup)`, `input type="password"`) | Use a supported binding, or a native control via `rangular::gpui::once_slot` (feature `gpui`). |
+| **RANG324** | Strict SCSS: property/pseudo accepted in IR but not emitted (e.g. `overflow-y`, `:hover`) | Drop the rule, switch to best-effort sheets, or extend emit. |
 | **RANG402** | `*ngTemplateOutlet` references `ng-template` **#name** that does not exist | Fix the template ref (typo or missing `<ng-template #name>`). |
 | **RANG301+** | SCSS/CSS parse or unsupported selector/property | See [`GPUI-SCSS.md`](GPUI-SCSS.md); use `compile_scss_to_gpui_best_effort` for demo-grade sheets. |
 
@@ -250,9 +253,18 @@ Summary:
 ## Projection and slots
 
 Default `<rg-content>` becomes a
-`children: impl Fn() -> gpui::AnyElement + Clone + 'static` factory.
-Named `select="header"` becomes `slot_header` with the same shape. Call sites
-pass closures so `@for` / `@if` can build fresh elements per use.
+`children: impl Fn(&str, usize, &str) -> gpui::AnyElement + Clone + 'static`
+factory (`item`, `index`, `track_key`). Outside `@for`, generated calls pass
+`("", 0, "")`. Named `select="header"` becomes `slot_header` with the same
+shape. Templates with named selects also generate a `*Slots` struct and a
+`*_view_slots(host, slots)` entry; the positional multi-arg view remains.
+
+Prefer `*_view_slots(host, Slots { … })` when every slot can share one factory
+type (same `F`). Distinct closure types still use the positional multi-arg view.
+
+Reusable factories may close over state. For a GPUI Kit control that must be
+consumed once per render, enable the `gpui` feature and wrap with
+`rangular::gpui::once_slot(control)` (panics if projected twice).
 
 ## CI, display, and Linux packages
 

@@ -731,3 +731,139 @@ fn rejects_unsupported_unterminated_and_misplaced_doctypes() {
         );
     }
 }
+
+#[test]
+fn if_plain_text_branches_parse() {
+    let parsed = parse("<div>@if (show) { Hello } @else { Bye }</div>", "t.html");
+    assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+    let Some(Node::Element(el)) = parsed.template.nodes.first() else {
+        panic!("expected element");
+    };
+    let Some(Node::If(block)) = el.children.first() else {
+        panic!("expected @if, got {:?}", el.children);
+    };
+    assert!(
+        matches!(
+            block.then_branch.as_slice(),
+            [Node::Text(text, _)] if text.trim() == "Hello"
+        ),
+        "{:?}",
+        block.then_branch
+    );
+    assert!(
+        matches!(
+            block.else_branch.as_deref(),
+            Some([Node::Text(text, _)]) if text.trim() == "Bye"
+        ),
+        "{:?}",
+        block.else_branch
+    );
+}
+
+#[test]
+fn style_width_binding_parses_and_preserves_following_attrs() {
+    let parsed = parse(
+        r#"<div [style.width]="percent" id="meter" [class.dark]="on"></div>"#,
+        "t.html",
+    );
+    assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+    let Some(Node::Element(el)) = parsed.template.nodes.first() else {
+        panic!("expected element");
+    };
+    assert!(
+        el.attrs
+            .iter()
+            .any(|a| matches!(a, Attr::Property { name, .. } if name == "style.width")),
+        "{:?}",
+        el.attrs
+    );
+    assert!(
+        el.attrs
+            .iter()
+            .any(|a| matches!(a, Attr::Static { name, value: Some(v), .. } if name == "id" && v == "meter")),
+        "{:?}",
+        el.attrs
+    );
+    assert!(
+        el.attrs
+            .iter()
+            .any(|a| matches!(a, Attr::Class { name, .. } if name == "dark")),
+        "{:?}",
+        el.attrs
+    );
+}
+
+#[test]
+fn malformed_binding_recovers_without_hang() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    // Child-process hang harness (~1s deadline + virtual memory ceiling).
+    // Parent re-invokes this exact test with `RANGULAR_HANG_CHILD=1`.
+    if std::env::var_os("RANGULAR_HANG_CHILD").is_some() {
+        // Dot after a plain prop name (not `style.` / `class.` / `attr.`) must
+        // recover instead of spinning on the same byte.
+        let parsed = parse(r#"<div [foo.bar]="x" id="kept"></div>"#, "t.html");
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("expected ']'") || d.message.contains("malformed")),
+            "{:?}",
+            parsed.diagnostics
+        );
+        let Some(Node::Element(el)) = parsed.template.nodes.first() else {
+            panic!("expected element");
+        };
+        assert!(
+            el.attrs.iter().any(
+                |a| matches!(a, Attr::Static { name, value: Some(v), .. } if name == "id" && v == "kept")
+            ),
+            "{:?}",
+            el.attrs
+        );
+        // Original InterQuota width case must parse (or diagnose) without hang.
+        let width = parse(
+            r#"<div [style.width]="percent" id="meter" [class.dark]="on"></div>"#,
+            "width.html",
+        );
+        assert!(
+            width.ok() || width.diagnostics.iter().any(|d| !d.message.is_empty()),
+            "{:?}",
+            width.diagnostics
+        );
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("current test binary");
+    // ~512 MiB virtual address ceiling; a multi-GiB hang must fail.
+    let script = "ulimit -v 524288 2>/dev/null; exec \"$1\" --exact malformed_binding_recovers_without_hang --nocapture";
+    let mut child = Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .arg("--")
+        .arg(&exe)
+        .env("RANGULAR_HANG_CHILD", "1")
+        .env("RUST_TEST_THREADS", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hang harness child");
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                assert!(status.success(), "hang harness child failed: {status:?}");
+                return;
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("parser hang harness timed out after 1s");
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(err) => panic!("hang harness wait failed: {err}"),
+        }
+    }
+}

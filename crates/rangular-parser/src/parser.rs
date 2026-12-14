@@ -408,13 +408,16 @@ impl<'src> Parser<'src> {
     fn parse_text(&mut self) -> Option<Node> {
         let start = self.pos;
         while self.pos < self.src.len() {
-            if self.src[self.pos..].starts_with("{{") || self.src[self.pos..].starts_with("@if") {
+            if self.src[self.pos..].starts_with("{{")
+                || self.src[self.pos..].starts_with("@if")
+                || self.src[self.pos..].starts_with("@for")
+                || self.src[self.pos..].starts_with("@else")
+            {
                 break;
             }
-            if self.src[self.pos..].starts_with("@for") {
-                break;
-            }
-            if self.peek() == Some('<') {
+            // Stop at markup and `@if`/`@for` braces so ` { Hello }` does not
+            // swallow the closing `}` or following `@else`.
+            if matches!(self.peek(), Some('<' | '{' | '}')) {
                 break;
             }
             self.bump();
@@ -641,21 +644,29 @@ impl<'src> Parser<'src> {
                 if self.src[self.pos..].starts_with("[(") {
                     if let Some(pair) = self.parse_banana_attr(attr_start) {
                         attrs.extend(pair);
+                    } else {
+                        self.recover_failed_attr(attr_start);
                     }
                 } else if let Some(attr) = self.parse_binding_attr(attr_start) {
                     attrs.push(attr);
+                } else {
+                    self.recover_failed_attr(attr_start);
                 }
                 continue;
             }
             if self.peek() == Some('(') {
                 if let Some(attr) = self.parse_event_attr(attr_start) {
                     attrs.push(attr);
+                } else {
+                    self.recover_failed_attr(attr_start);
                 }
                 continue;
             }
             if self.peek() == Some('#') {
                 if let Some(attr) = self.parse_ref_attr(attr_start) {
                     attrs.push(attr);
+                } else {
+                    self.recover_failed_attr(attr_start);
                 }
                 continue;
             }
@@ -668,6 +679,8 @@ impl<'src> Parser<'src> {
                             self.warn(span, format!("unknown structural directive `{name}`"));
                         }
                     }
+                } else {
+                    self.recover_failed_attr(attr_start);
                 }
                 continue;
             }
@@ -678,9 +691,113 @@ impl<'src> Parser<'src> {
                     Span::new(pos(attr_start), pos(self.pos)),
                     "skipped malformed attribute",
                 );
+                self.recover_failed_attr(attr_start);
             }
         }
         (attrs, ng_if, ng_for)
+    }
+
+    /// Skip the rest of a failed attribute so `parse_attrs` always advances.
+    fn recover_failed_attr(&mut self, attr_start: usize) {
+        let opener = self.src.get(attr_start..).and_then(|s| s.chars().next());
+        match opener {
+            Some('[') => {
+                while let Some(ch) = self.peek() {
+                    if matches!(ch, '>' | '/') {
+                        break;
+                    }
+                    if ch == '"' || ch == '\'' {
+                        let _ = self.read_quoted();
+                        continue;
+                    }
+                    if ch == ']' {
+                        self.bump();
+                        break;
+                    }
+                    self.bump();
+                }
+                self.skip_ws();
+                if self.peek() == Some('=') {
+                    self.bump();
+                    self.skip_ws();
+                    if matches!(self.peek(), Some('"' | '\'')) {
+                        let _ = self.read_quoted();
+                    } else {
+                        while let Some(ch) = self.peek() {
+                            if matches!(
+                                ch,
+                                ' ' | '\t'
+                                    | '\r'
+                                    | '\n'
+                                    | '\u{000c}'
+                                    | '>'
+                                    | '/'
+                                    | '['
+                                    | '('
+                                    | '*'
+                                    | '#'
+                                    | '@'
+                            ) {
+                                break;
+                            }
+                            self.bump();
+                        }
+                    }
+                }
+            }
+            Some('(') => {
+                while let Some(ch) = self.peek() {
+                    if matches!(ch, '>' | '/') {
+                        break;
+                    }
+                    if ch == '"' || ch == '\'' {
+                        let _ = self.read_quoted();
+                        continue;
+                    }
+                    if ch == ')' {
+                        self.bump();
+                        break;
+                    }
+                    self.bump();
+                }
+                self.skip_ws();
+                if self.peek() == Some('=') {
+                    self.bump();
+                    self.skip_ws();
+                    if matches!(self.peek(), Some('"' | '\'')) {
+                        let _ = self.read_quoted();
+                    }
+                }
+            }
+            _ => {
+                while let Some(ch) = self.peek() {
+                    if matches!(
+                        ch,
+                        ' ' | '\t'
+                            | '\r'
+                            | '\n'
+                            | '\u{000c}'
+                            | '>'
+                            | '/'
+                            | '['
+                            | '('
+                            | '*'
+                            | '#'
+                            | '@'
+                    ) {
+                        break;
+                    }
+                    if ch == '"' || ch == '\'' {
+                        let _ = self.read_quoted();
+                        break;
+                    }
+                    self.bump();
+                }
+            }
+        }
+        if self.pos <= attr_start {
+            self.bump();
+        }
     }
 
     fn parse_binding_attr(&mut self, start: usize) -> Option<Attr> {
@@ -689,10 +806,16 @@ impl<'src> Parser<'src> {
             "attr"
         } else if self.consume("class.") {
             "class"
+        } else if self.consume("style.") {
+            "style"
         } else {
             "prop"
         };
-        let name = self.read_attr_name()?;
+        let name = if kind == "style" {
+            self.read_style_binding_name()?
+        } else {
+            self.read_attr_name()?
+        };
         if self.peek() != Some(']') {
             self.error(self.span_here(), "expected ']'");
             return None;
@@ -715,6 +838,11 @@ impl<'src> Parser<'src> {
         match kind {
             "attr" => Some(Attr::Attribute { name, expr, span }),
             "class" => Some(Attr::Class { name, expr, span }),
+            "style" => Some(Attr::Property {
+                name: format!("style.{name}"),
+                expr,
+                span,
+            }),
             _ => Some(Attr::Property { name, expr, span }),
         }
     }
@@ -996,6 +1124,23 @@ impl<'src> Parser<'src> {
             self.bump();
         }
         if start == self.pos {
+            None
+        } else {
+            Some(self.src[start..self.pos].to_owned())
+        }
+    }
+
+    /// `width`, `width.px`, or `width.%` after a `[style.` prefix.
+    fn read_style_binding_name(&mut self) -> Option<String> {
+        let start = self.pos;
+        while matches!(
+            self.peek(),
+            Some('a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' | '%')
+        ) {
+            self.bump();
+        }
+        if start == self.pos {
+            self.error(self.span_here(), "expected style property name");
             None
         } else {
             Some(self.src[start..self.pos].to_owned())

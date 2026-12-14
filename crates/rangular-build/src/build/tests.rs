@@ -288,6 +288,38 @@ fn gpui_backend_rejects_document_templates() {
 }
 
 #[test]
+fn gpui_backend_skips_css_bundle_write() {
+    let manifest = TempDir::new();
+    let out = TempDir::new();
+    write(
+        manifest.path(),
+        "src/components/card/card.html",
+        "<div></div>",
+    );
+    write(
+        manifest.path(),
+        "src/components/card/card.scss",
+        ":host { color: #112233; }",
+    );
+    let css_path = manifest.path().join("style/unused.css");
+    run_at(
+        &Config::new("src/components", "style/unused.css").backend(rangular_aot::Backend::Gpui),
+        manifest.path(),
+        out.path(),
+    )
+    .unwrap();
+    assert!(
+        !css_path.exists(),
+        "GPUI builds must not write {}",
+        css_path.display()
+    );
+    assert!(
+        out.path().join("rangular/card_view.rs").is_file(),
+        "expected generated view"
+    );
+}
+
+#[test]
 fn builds_document_head_and_body_views_with_components() {
     let manifest = TempDir::new();
     let out = TempDir::new();

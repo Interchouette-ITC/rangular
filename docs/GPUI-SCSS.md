@@ -77,9 +77,12 @@ From [`gpui_style_emit.rs`](../crates/rangular-aot/src/gpui_style_emit.rs).
 | `top`, `right`, `bottom`, `left` | px/rem → `px()` |
 | `flex-direction` | row/column + reverse |
 | `align-items`, `justify-content` | flex alignment |
-| `gap` | one or two values (column gap used for two-value) |
+| `gap` | one value → `.gap`; two values → `.gap_y` / `.gap_x` (row then column) |
+| `row-gap` / `column-gap` | `.gap_y` / `.gap_x` |
+| `border-top` / `border-right` / `border-bottom` / `border-left` | edge width (+ optional color) |
 | `width`, `height`, `min-*`, `max-*` | lengths, `%` where supported |
-| `flex`, `flex-shrink`, `flex-wrap` | |
+| `flex` | `1` → `.flex_1()`; `none` → `.flex_none()`; `auto` / `initial` mapped |
+| `flex-shrink`, `flex-wrap` | |
 | `grid-template-columns` | equal columns → `grid_cols(n)`; mixed tracks → flex emulation |
 | `aspect-ratio` | square / numeric |
 
@@ -108,13 +111,13 @@ Shorthand `padding: 0.5rem 1rem` and `margin` two- to four-value forms are split
 
 ### Accepted in IR but no fluent emit (yet)
 
-These are stored but `decl_tokens` returns an empty chain (no diagnostic in
-best-effort mode):
+`overflow`, `overflow-x`, `overflow-y`, `white-space`, `text-overflow`,
+`text-transform`, `pointer-events`, `object-fit`: stored in the IR; strict sheets
+report **RANG324** (no silent no-op). Best-effort sheets skip that diagnostic.
 
-`z-index`, `overflow`, `overflow-x`, `overflow-y`, `white-space`,
-`text-overflow`, `text-transform`, `pointer-events`, `object-fit`
-
-`z-index` can still affect deferred priority via `z_index_priority` in the emitter.
+`z-index` is applied via `gpui::deferred` / `z_index_priority` (not a fluent
+chain token). Pseudos such as `:hover` are parsed but not emitted; strict
+compile reports **RANG324**.
 
 ### Unsupported
 

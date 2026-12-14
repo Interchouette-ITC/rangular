@@ -228,6 +228,30 @@ pub fn report_unmapped_decls(decls: &[&GpuiDecl], issues: &mut Vec<crate::error:
     }
 }
 
+/// Push `RANG324` for `:hover` / `:focus` / `:active` rules that the GPUI
+/// emitter does not apply (strict builds only).
+pub fn report_unsupported_pseudos(
+    sheet: &GpuiStyleSheet,
+    issues: &mut Vec<crate::error::AotIssue>,
+) {
+    use rangular_css::GpuiPseudo;
+    let mut seen = std::collections::BTreeSet::new();
+    for rule in &sheet.rules {
+        let label = match rule.pseudo {
+            GpuiPseudo::None => continue,
+            GpuiPseudo::Hover => ":hover",
+            GpuiPseudo::Focus => ":focus",
+            GpuiPseudo::Active => ":active",
+        };
+        if seen.insert(label) {
+            issues.push(crate::error::AotIssue::error(
+                "RANG324",
+                format!("GPUI style: pseudo `{label}` is not emitted"),
+            ));
+        }
+    }
+}
+
 fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
     let prop = decl.property.as_str();
     let value = decl.value.as_str();
@@ -286,22 +310,35 @@ fn decl_tokens_layout(prop: &str, value: &str) -> Option<TokenStream> {
             "space-between" => Some(quote! { .justify_between() }),
             _ => None,
         },
-        // Two-value `gap: row col` → use column gap (grid track spacing).
+        // CSS `gap: row-gap column-gap` → GPUI `gap_y` / `gap_x`.
         "gap" => {
             let parts: Vec<&str> = value.split_whitespace().collect();
             match parts.as_slice() {
                 [one] => length_method("gap", one),
-                [_, col] => length_method("gap", col),
-                _ => length_method("gap", value),
+                [row, col] => {
+                    let mut out = TokenStream::new();
+                    out.extend(length_method("gap_y", row)?);
+                    out.extend(length_method("gap_x", col)?);
+                    Some(out)
+                }
+                _ => None,
             }
         }
+        "row-gap" => length_method("gap_y", value),
+        "column-gap" => length_method("gap_x", value),
         "width" => length_method("w", value),
         "height" => length_method("h", value),
         "min-width" => length_method("min_w", value),
         "min-height" => length_method("min_h", value),
         "max-width" => length_method("max_w", value),
         "max-height" => length_method("max_h", value),
-        "flex" => Some(quote! { .flex() }),
+        "flex" => match value.trim() {
+            "1" | "1 1 0%" | "1 1 0" | "1 1 auto" => Some(quote! { .flex_1() }),
+            "none" => Some(quote! { .flex_none() }),
+            "auto" => Some(quote! { .flex_auto() }),
+            "initial" => Some(quote! { .flex_initial() }),
+            _ => None,
+        },
         "flex-shrink" => match value {
             "0" => Some(quote! { .flex_shrink_0() }),
             _ => Some(quote! { .flex_shrink_1() }),
@@ -374,6 +411,10 @@ fn decl_tokens_paint(prop: &str, value: &str) -> Option<TokenStream> {
         }
         "border-width" => border_width_tokens(value),
         "border" => border_shorthand_tokens(value),
+        "border-top" => border_edge_shorthand_tokens("border_t", value),
+        "border-right" => border_edge_shorthand_tokens("border_r", value),
+        "border-bottom" => border_edge_shorthand_tokens("border_b", value),
+        "border-left" => border_edge_shorthand_tokens("border_l", value),
         "border-color" => color_method("border_color", value),
         "font-size" => Some(parse_px(value).map_or_else(
             || quote! { .text_base() },
@@ -405,9 +446,11 @@ fn decl_tokens_paint(prop: &str, value: &str) -> Option<TokenStream> {
             "visible" => Some(quote! { .grid() }),
             _ => None,
         },
-        // Accepted in the CSS IR; no GPUI fluent yet (z-index wraps via deferred).
-        "z-index" | "overflow" | "overflow-x" | "overflow-y" | "white-space" | "text-overflow"
-        | "text-transform" | "pointer-events" | "object-fit" => Some(quote! {}),
+        // `z-index` is applied via `gpui::deferred` (see `z_index_priority`), not
+        // a fluent chain token. IR-known props without fluent mapping (`overflow`,
+        // `white-space`, `text-overflow`, …) fall through to `None` so strict
+        // builds report RANG324 instead of a silent no-op.
+        "z-index" => Some(quote! {}),
         _ => None,
     }
 }
@@ -563,6 +606,46 @@ fn border_shorthand_tokens(value: &str) -> Option<TokenStream> {
     let width = parts.next()?;
     let width_tokens = border_width_tokens(width)?;
     // `1px` alone, or `1px solid #abc` / `1px #abc`
+    let mut color: Option<&str> = None;
+    for part in parts {
+        if part == "solid" || part == "dashed" || part == "dotted" || part == "none" {
+            continue;
+        }
+        color = part.starts_with('#').then_some(part).or(color);
+    }
+    match color {
+        Some(hex) => {
+            let color_tokens = color_method("border_color", hex)?;
+            let mut out = width_tokens;
+            out.extend(color_tokens);
+            Some(out)
+        }
+        None => Some(width_tokens),
+    }
+}
+
+fn border_edge_shorthand_tokens(edge_method: &str, value: &str) -> Option<TokenStream> {
+    let value = value.trim();
+    if value == "none" || value == "0" || value == "0px" {
+        let ident = syn::Ident::new(&format!("{edge_method}_0"), proc_macro2::Span::call_site());
+        return Some(quote! { .#ident() });
+    }
+    let mut parts = value.split_whitespace();
+    let width = parts.next()?;
+    let px = parse_px(width)?;
+    let width_tokens = if (px - 1.0).abs() < f32::EPSILON {
+        let ident = syn::Ident::new(&format!("{edge_method}_1"), proc_macro2::Span::call_site());
+        quote! { .#ident() }
+    } else if (px - 2.0).abs() < f32::EPSILON {
+        let ident = syn::Ident::new(&format!("{edge_method}_2"), proc_macro2::Span::call_site());
+        quote! { .#ident() }
+    } else if (px - 4.0).abs() < f32::EPSILON {
+        let ident = syn::Ident::new(&format!("{edge_method}_4"), proc_macro2::Span::call_site());
+        quote! { .#ident() }
+    } else {
+        let ident = syn::Ident::new(edge_method, proc_macro2::Span::call_site());
+        quote! { .#ident(gpui::px(#px)) }
+    };
     let mut color: Option<&str> = None;
     for part in parts {
         if part == "solid" || part == "dashed" || part == "dotted" || part == "none" {
@@ -1107,5 +1190,81 @@ mod tests {
         assert!(src.contains("px"), "{src}");
         assert!(src.contains("6f32") || src.contains("6."), "{src}");
         assert!(src.contains("12f32") || src.contains("12."), "{src}");
+    }
+
+    #[test]
+    fn flex_one_and_none_emit_distinct_builders() {
+        let one = decl_tokens(&GpuiDecl {
+            property: "flex".into(),
+            value: "1".into(),
+        })
+        .expect("flex 1")
+        .to_string();
+        assert!(one.contains("flex_1"), "{one}");
+        let none = decl_tokens(&GpuiDecl {
+            property: "flex".into(),
+            value: "none".into(),
+        })
+        .expect("flex none")
+        .to_string();
+        assert!(none.contains("flex_none"), "{none}");
+    }
+
+    #[test]
+    fn two_value_gap_emits_row_and_column() {
+        let tokens = decl_tokens(&GpuiDecl {
+            property: "gap".into(),
+            value: "0 12px".into(),
+        })
+        .expect("two-value gap")
+        .to_string();
+        assert!(tokens.contains("gap_y"), "{tokens}");
+        assert!(tokens.contains("gap_x"), "{tokens}");
+    }
+
+    #[test]
+    fn border_bottom_emits_edge_builder() {
+        let sheet = compile_scss_to_gpui("div { border-bottom: 1px solid #123456; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let tokens = style_chain_for_reporting(Some(&sheet), "div", &[], false).to_string();
+        assert!(tokens.contains("border_b"), "{tokens}");
+        assert!(
+            tokens.contains("border_color") || tokens.contains("rgb"),
+            "{tokens}"
+        );
+    }
+
+    #[test]
+    fn overflow_and_ellipsis_are_unmapped_not_silent() {
+        assert!(
+            decl_tokens(&GpuiDecl {
+                property: "overflow-y".into(),
+                value: "scroll".into(),
+            })
+            .is_none()
+        );
+        assert!(
+            decl_tokens(&GpuiDecl {
+                property: "white-space".into(),
+                value: "nowrap".into(),
+            })
+            .is_none()
+        );
+        assert!(
+            decl_tokens(&GpuiDecl {
+                property: "text-overflow".into(),
+                value: "ellipsis".into(),
+            })
+            .is_none()
+        );
+        let mut issues = Vec::new();
+        report_unmapped_decls(
+            &[&GpuiDecl {
+                property: "overflow-y".into(),
+                value: "scroll".into(),
+            }],
+            &mut issues,
+        );
+        assert!(issues.iter().any(|i| i.code == "RANG324"));
     }
 }

@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "gpui")]
+pub mod gpui;
 mod registry;
 
 pub use rangular_aot as aot;
