@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unmapped overflow/ellipsis/whitespace and unsupported pseudos (`RANG324`).
 - `rangular-build` with `Backend::Gpui` no longer writes or watches a CSS
   bundle file.
+- Generated `*Slots` fields use select stems (`header`, `page`, …) instead of
+  a shared `slot_` prefix; positional view params stay `slot_*`.
+- Unmapped GPUI property bindings (e.g. `[title]`, `[placeholder]`) report
+  **RANG411** instead of being dropped silently.
 
 ### Fixed
 
