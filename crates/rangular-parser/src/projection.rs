@@ -105,9 +105,9 @@ pub fn has_default_projection(nodes: &[Node]) -> bool {
     })
 }
 
-/// Rust parameter name for a `select` string (`.header` → `slot_header`).
+/// Sanitize a `select` string to a Rust ident stem (`.header` → `header`).
 #[must_use]
-pub fn select_param_name(select: &str) -> String {
+pub fn select_field_stem(select: &str) -> String {
     let trimmed = select
         .trim()
         .trim_start_matches('.')
@@ -125,10 +125,22 @@ pub fn select_param_name(select: &str) -> String {
         .collect();
     let cleaned = cleaned.trim_matches('_');
     if cleaned.is_empty() {
-        "slot_named".into()
+        "named".into()
     } else {
-        format!("slot_{cleaned}")
+        cleaned.to_owned()
     }
+}
+
+/// Positional parameter name for a `select` string (`.header` → `slot_header`).
+#[must_use]
+pub fn select_param_name(select: &str) -> String {
+    format!("slot_{}", select_field_stem(select))
+}
+
+/// `*Slots` struct field name (`.header` → `header`, no shared `slot_` prefix).
+#[must_use]
+pub fn select_struct_field_name(select: &str) -> String {
+    select_field_stem(select)
 }
 
 /// Collect `#ref` ng-template bodies keyed by ref name.

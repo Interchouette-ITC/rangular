@@ -5,7 +5,6 @@
       <span
         class="chrome-header__count"
         [attr.aria-label]="enabledCount + ' active of ' + totalCount + ' alerts'"
-        [title]="enabledCount + ' active, ' + pausedCount + ' paused'"
         >{{ countLabel }}</span
       >
     </h2>
@@ -21,7 +20,6 @@
       class="chrome-header__mute-btn"
       [class.chrome-header__mute-btn--active]="muted"
       [attr.aria-pressed]="muted"
-      [title]="muted ? 'Turn sounds back on' : 'Silence all sounds'"
       (click)="toggleMute()"
     >
       {{ muted ? 'Unmute' : 'Mute all' }}

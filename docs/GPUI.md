@@ -231,7 +231,7 @@ working build.
 | Code | Meaning | What you do |
 | --- | --- | --- |
 | **RANG410** | GPUI backend used with **head/document** compile mode | Use Leptos for `<head>` / SSR document templates. Normal GPUI apps never hit this. |
-| **RANG411** | Unsupported GPUI event/control (e.g. `(keyup)`, `input type="password"`) | Use a supported binding, or a native control via `rangular::gpui::once_slot` (feature `gpui`). |
+| **RANG411** | Unsupported GPUI event/control/property (e.g. `(keyup)`, `[title]`, `input type="password"`) | Use a supported binding, or a native control via `rangular::gpui::once_slot` (feature `gpui`). |
 | **RANG324** | Strict SCSS: property/pseudo accepted in IR but not emitted (e.g. `overflow-y`, `:hover`) | Drop the rule, switch to best-effort sheets, or extend emit. |
 | **RANG402** | `*ngTemplateOutlet` references `ng-template` **#name** that does not exist | Fix the template ref (typo or missing `<ng-template #name>`). |
 | **RANG301+** | SCSS/CSS parse or unsupported selector/property | See [`GPUI-SCSS.md`](GPUI-SCSS.md); use `compile_scss_to_gpui_best_effort` for demo-grade sheets. |
@@ -255,16 +255,67 @@ Summary:
 Default `<rg-content>` becomes a
 `children: impl Fn(&str, usize, &str) -> gpui::AnyElement + Clone + 'static`
 factory (`item`, `index`, `track_key`). Outside `@for`, generated calls pass
-`("", 0, "")`. Named `select="header"` becomes `slot_header` with the same
-shape. Templates with named selects also generate a `*Slots` struct and a
+`("", 0, "")`. Named `select="header"` becomes a positional parameter
+`slot_header` with the same shape.
+
+Templates with named selects also generate a `*Slots` struct and a
 `*_view_slots(host, slots)` entry; the positional multi-arg view remains.
+Struct fields use the select stem **without** the `slot_` prefix (`header`,
+`page`, `footer`, plus `children` when a default projection exists). The slots
+entry forwards `slots.header` into positional `slot_header`.
 
 Prefer `*_view_slots(host, Slots { … })` when every slot can share one factory
 type (same `F`). Distinct closure types still use the positional multi-arg view.
 
+### Migrating to the 3-arg factory
+
+Older 0-arg / 1-arg call sites (`|| …`, `|_| …`) do not match the generated
+signature. Update every projected factory to take three parameters:
+
+```rust
+// Before (no longer compiles against generated views)
+shell_view(host, |_| label("Header").into_any_element(), children);
+
+// After
+shell_view(
+    host,
+    |_item, _index, _track| label("Header").into_any_element(),
+    |_item, _index, _track| children,
+);
+```
+
+Shared helpers can keep the old body and adapt at the call site:
+
+```rust
+fn header_label() -> gpui::AnyElement {
+    label("Header").into_any_element()
+}
+
+shell_view(
+    host,
+    |_item, _index, _track| header_label(),
+    |_item, _index, _track| page_body(),
+);
+```
+
+### `once_slot` for single-use native controls
+
 Reusable factories may close over state. For a GPUI Kit control that must be
 consumed once per render, enable the `gpui` feature and wrap with
-`rangular::gpui::once_slot(control)` (panics if projected twice).
+`rangular::gpui::once_slot(control)` (panics if projected twice):
+
+```rust
+use rangular::gpui::once_slot;
+
+// Feature `gpui` required.
+panel_view_slots(
+    host,
+    PanelSlots {
+        header: once_slot(native_search_field),
+        children: |_item, _index, _track| page.into_any_element(),
+    },
+);
+```
 
 ## CI, display, and Linux packages
 

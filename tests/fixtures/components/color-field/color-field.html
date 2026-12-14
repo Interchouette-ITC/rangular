@@ -3,14 +3,12 @@
   <div class="color-field__anchor">
     <div class="color-field__row">
       <input
-        [id]="inputId"
         type="color"
         class="color-field__color"
         [value]="value"
         (input)="onColorInput($event)"
       />
       <input
-        [id]="inputId + '-hex'"
         type="text"
         class="color-field__hex"
         spellcheck="false"

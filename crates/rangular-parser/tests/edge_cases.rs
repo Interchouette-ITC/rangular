@@ -169,6 +169,11 @@ fn matches_select_variants_and_outlet() {
     assert!(matches_select("header", &[], "header"));
     assert_eq!(select_param_name(".Header"), "slot_header");
     assert_eq!(select_param_name("___"), "slot_named");
+    assert_eq!(
+        rangular_parser::select_struct_field_name(".Header"),
+        "header"
+    );
+    assert_eq!(rangular_parser::select_struct_field_name("___"), "named");
 
     let outlet = parse(
         "<ng-container [ngTemplateOutlet]=\"card\"></ng-container>",

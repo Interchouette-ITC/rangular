@@ -8,7 +8,8 @@ use rangular_css::GpuiStyleSheet;
 use rangular_expr::Expr;
 use rangular_parser::{
     Attr, Element, ForBlock, IfBlock, Node, Projection, Template, collect_ng_templates,
-    collect_projection_selects, has_default_projection, select_param_name, template_outlet_ref,
+    collect_projection_selects, has_default_projection, select_param_name,
+    select_struct_field_name, template_outlet_ref,
 };
 
 use crate::error::{AotIssue, EmitResult, EmitTokens};
@@ -233,11 +234,13 @@ fn wrap_gpui_fn(
         let mut forward_args = Vec::new();
         for select in &selects {
             let pname = format_ident!("{}", select_param_name(select));
+            let field = format_ident!("{}", select_struct_field_name(select));
             let stored = format_ident!("__rangular_{pname}");
             params.push(quote! { #pname: #slot_fn });
             lets.push(quote! { let #stored = #pname; });
-            struct_fields.push(quote! { pub #pname: F });
-            forward_args.push(quote! { slots.#pname });
+            // Unprefixed fields avoid clippy::struct_field_names on `slot_*`.
+            struct_fields.push(quote! { pub #field: F });
+            forward_args.push(quote! { slots.#field });
         }
         if has_default {
             params.push(quote! { children: #slot_fn });
@@ -1393,7 +1396,7 @@ fn collect_attr_bindings(
                 }
             }
             Attr::Property { name, expr, .. } | Attr::Input { name, expr, .. } => {
-                out.prop_tokens.extend(prop_binding_tokens(
+                match prop_binding_tokens(
                     name,
                     expr,
                     hoist,
@@ -1401,7 +1404,15 @@ fn collect_attr_bindings(
                     disabled_ex,
                     matches!(kind, ElementKind::Img),
                     matches!(kind, ElementKind::ColorInput),
-                ));
+                ) {
+                    Some(tokens) => out.prop_tokens.extend(tokens),
+                    None => {
+                        issues.push(AotIssue::error(
+                            "RANG411",
+                            format!("GPUI backend does not map property binding [{name}] yet"),
+                        ));
+                    }
+                }
             }
             Attr::Class { name, expr, .. } => {
                 out.prop_tokens.extend(class_binding_tokens(
@@ -1437,26 +1448,26 @@ fn prop_binding_tokens(
     disabled_ex: Option<&TokenStream>,
     is_img: bool,
     is_color_input: bool,
-) -> TokenStream {
+) -> Option<TokenStream> {
     match name {
         "disabled" => {
             let ex = disabled_ex.expect("disabled binding is pre-hoisted when present");
-            quote! {
+            Some(quote! {
                 .when(host.eval_bool_scoped(&#ex, #loop_scope), |el| el.opacity(0.5))
-            }
+            })
         }
         "value" if is_color_input => {
             let ex = hoist.hoist_expr(expr);
-            quote! {
+            Some(quote! {
                 .bg(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
                     &host.prop_str_scoped(&#ex, #loop_scope),
                 )))
-            }
+            })
         }
         "value" => {
             let ex = hoist.hoist_expr(expr);
             // Nested clip so long values cannot expand the field width.
-            quote! {
+            Some(quote! {
                 .child(
                     gpui::div()
                         .w_full()
@@ -1465,12 +1476,12 @@ fn prop_binding_tokens(
                         .whitespace_nowrap()
                         .child(host.prop_str_scoped(&#ex, #loop_scope)),
                 )
-            }
+            })
         }
         "checked" => {
             let ex = hoist.hoist_expr(expr);
             // Bordered square (closer to a native checkbox than emoji ☑/☐).
-            quote! {
+            Some(quote! {
                 .child(
                     gpui::div()
                         .size(gpui::px(14.))
@@ -1489,11 +1500,14 @@ fn prop_binding_tokens(
                             },
                         ),
                 )
-            }
+            })
         }
-        "src" if is_img => quote! {},
-        name if name.starts_with("style.") => style_binding_tokens(name, expr, hoist, loop_scope),
-        _ => quote! {},
+        // `src` is applied on the img element chain; binding is accepted, no prop tokens.
+        "src" if is_img => Some(quote! {}),
+        name if name.starts_with("style.") => {
+            Some(style_binding_tokens(name, expr, hoist, loop_scope))
+        }
+        _ => None,
     }
 }
 
@@ -1870,6 +1884,16 @@ mod tests {
         );
         let compact = out.code.replace(' ', "");
         assert!(
+            compact.contains("pubheader:") && !compact.contains("pubslot_header:"),
+            "Slots fields must be unprefixed (header, not slot_header):\n{}",
+            out.code
+        );
+        assert!(
+            compact.contains("slots.header") && !compact.contains("slots.slot_header"),
+            "slots entry must forward unprefixed fields:\n{}",
+            out.code
+        );
+        assert!(
             compact.contains("_host:&rangular::aot::GpuiHost"),
             "projection-only shell should not require host reads:\n{}",
             out.code
@@ -2016,6 +2040,11 @@ mod tests {
             out.code
         );
         assert!(
+            compact.contains("pubheader:F") && !compact.contains("pubslot_header:F"),
+            "Slots field must be header, not slot_header:\n{}",
+            out.code
+        );
+        assert!(
             !compact.contains("children:implFn(&str,usize,&str)->gpui::AnyElement"),
             "{}",
             out.code
@@ -2028,12 +2057,28 @@ mod tests {
     }
 
     #[test]
-    fn unmapped_property_binding_is_ignored() {
+    fn unmapped_property_binding_reports_rang411() {
         let src = r#"<div [title]="label" [placeholder]="seed"></div>"#;
         let parsed = parse(src, "props.html");
         assert!(parsed.ok(), "{:?}", parsed.diagnostics);
         let out = emit_gpui(&parsed.template, "props_view");
-        assert!(out.ok(), "{:?}", out.issues);
+        assert!(!out.ok(), "unmapped props must fail emit: {:?}", out.issues);
+        let titles: Vec<_> = out
+            .issues
+            .iter()
+            .filter(|i| i.code == "RANG411")
+            .map(|i| i.message.as_str())
+            .collect();
+        assert!(
+            titles.iter().any(|m| m.contains("[title]")),
+            "{:?}",
+            out.issues
+        );
+        assert!(
+            titles.iter().any(|m| m.contains("[placeholder]")),
+            "{:?}",
+            out.issues
+        );
         assert!(!out.code.contains("opacity"), "{}", out.code);
     }
 
@@ -2211,6 +2256,46 @@ mod tests {
         assert!(
             out.code.contains("struct PanelSlots") || out.code.contains("PanelSlots"),
             "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn three_select_slots_fields_are_unprefixed() {
+        let src = r#"
+            <div>
+              <rg-content select="header"></rg-content>
+              <rg-content select="page"></rg-content>
+              <rg-content select="footer"></rg-content>
+            </div>
+        "#;
+        let parsed = parse(src, "three.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "shell_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        for field in ["header", "page", "footer"] {
+            assert!(
+                compact.contains(&format!("pub{field}:F")),
+                "expected pub {field}: F in Slots:\n{}",
+                out.code
+            );
+            assert!(
+                !compact.contains(&format!("pubslot_{field}:F")),
+                "Slots must not use slot_{field}:\n{}",
+                out.code
+            );
+            assert!(
+                compact.contains(&format!("slots.{field}")),
+                "expected slots.{field} forward:\n{}",
+                out.code
+            );
+        }
+        assert!(
+            compact.contains("slot_header:")
+                && compact.contains("slot_page:")
+                && compact.contains("slot_footer:"),
+            "positional params stay slot_*:\n{}",
             out.code
         );
     }
