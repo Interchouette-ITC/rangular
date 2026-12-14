@@ -803,7 +803,8 @@ fn recover_failed_attr_advances_for_binding_event_ref_and_static() {
     let bang_unquoted = parse(r#"<div (!)=x id="eu"></div>"#, "eu.html");
     assert!(has_id(&bang_unquoted, "eu"), "{:?}", bang_unquoted.template);
 
-    // Recovery that does not advance past `attr_start` must still bump once.
+    // Static non-name opener `=` hits the guaranteed-progress bump at
+    // recover entry (`pos == attr_start`). Covered by `=junk` / `="bar"` below.
     let empty_hash = parse("<div #></div>", "eh.html");
     assert!(
         !empty_hash.template.nodes.is_empty()

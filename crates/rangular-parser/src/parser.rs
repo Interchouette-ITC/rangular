@@ -699,6 +699,12 @@ impl<'src> Parser<'src> {
 
     /// Skip the rest of a failed attribute so `parse_attrs` always advances.
     fn recover_failed_attr(&mut self, attr_start: usize) {
+        // Guaranteed progress first. Binding/event/ref parsers already consumed
+        // their opener (`pos > attr_start`). Static failures on a non-name
+        // opener (e.g. `@`) are still at `attr_start` and need this bump.
+        if self.pos <= attr_start {
+            self.bump();
+        }
         let opener = self.src.get(attr_start..).and_then(|s| s.chars().next());
         match opener {
             Some('[') => {
@@ -794,9 +800,6 @@ impl<'src> Parser<'src> {
                     self.bump();
                 }
             }
-        }
-        if self.pos <= attr_start {
-            self.bump();
         }
     }
 
