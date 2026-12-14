@@ -1504,8 +1504,10 @@ fn style_binding_tokens(
     loop_scope: &TokenStream,
 ) -> TokenStream {
     let rest = name.strip_prefix("style.").unwrap_or(name);
+    // Any trailing `.unit` is peeled so unknown units hit the `Some(_)` arm
+    // (supported: `px`, `%` / `percent`; others emit nothing).
     let (prop, unit) = match rest.rsplit_once('.') {
-        Some((prop, unit)) if matches!(unit, "px" | "%" | "percent") => (prop, Some(unit)),
+        Some((prop, unit)) if !prop.is_empty() && !unit.is_empty() => (prop, Some(unit)),
         _ => (rest, None),
     };
     let method = match prop {
@@ -2175,6 +2177,12 @@ mod tests {
         assert!(bad_unit.ok(), "{:?}", bad_unit.diagnostics);
         let out = emit_gpui(&bad_unit.template, "em_view");
         assert!(out.ok(), "{:?}", out.issues);
+        // Unknown unit emits no length builder (Some(_) arm).
+        assert!(
+            !out.code.replace(' ', "").contains(".w("),
+            "unknown unit must not emit width: {}",
+            out.code
+        );
     }
 
     #[test]

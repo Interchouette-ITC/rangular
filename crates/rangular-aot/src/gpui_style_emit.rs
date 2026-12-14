@@ -1338,7 +1338,7 @@ mod tests {
                 property: prop.into(),
                 value: "1px solid #abcdef".into(),
             })
-            .unwrap_or_else(|| panic!("{prop}"))
+            .expect("edge border")
             .to_string();
             assert!(tokens.contains(method), "{prop}: {tokens}");
         }

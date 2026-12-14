@@ -799,6 +799,29 @@ fn recover_failed_attr_advances_for_binding_event_ref_and_static() {
     let bang_event = parse(r#"<div (!)="noop()" id="e"></div>"#, "ee.html");
     assert!(has_id(&bang_event, "e"), "{:?}", bang_event.template);
 
+    // Same path with `=` but no quotes (covers the false branch after `)`).
+    let bang_unquoted = parse(r#"<div (!)=x id="eu"></div>"#, "eu.html");
+    assert!(has_id(&bang_unquoted, "eu"), "{:?}", bang_unquoted.template);
+
+    // Recovery that does not advance past `attr_start` must still bump once.
+    let empty_hash = parse("<div #></div>", "eh.html");
+    assert!(
+        !empty_hash.template.nodes.is_empty()
+            || empty_hash.diagnostics.iter().any(|d| !d.message.is_empty()),
+        "{:?}",
+        empty_hash.diagnostics
+    );
+    let empty_bracket = parse("<div [></div>", "eb.html");
+    assert!(
+        !empty_bracket.template.nodes.is_empty()
+            || empty_bracket
+                .diagnostics
+                .iter()
+                .any(|d| !d.message.is_empty()),
+        "{:?}",
+        empty_bracket.diagnostics
+    );
+
     // Quote inside `(…)` before `)`.
     let event_quote = parse(r#"<div (click="x") id="eq"></div>"#, "eq.html");
     assert!(
