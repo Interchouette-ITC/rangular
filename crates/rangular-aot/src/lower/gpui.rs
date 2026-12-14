@@ -1786,8 +1786,9 @@ fn lower_for_iter(
     };
     let track_bind = block.track.as_ref().map_or_else(
         || {
+            // Index keeps sibling element ids unique when items repeat.
             quote! {
-                let __rangular_track = #item_ident.clone();
+                let __rangular_track = __rangular_index.to_string();
             }
         },
         |track| {
@@ -2194,7 +2195,7 @@ mod tests {
         assert!(out.ok(), "{:?}", out.issues);
         let compact = out.code.replace(' ', "");
         assert!(
-            compact.contains("let__rangular_track=item.clone()"),
+            compact.contains("let__rangular_track=__rangular_index.to_string()"),
             "{}",
             out.code
         );

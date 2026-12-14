@@ -882,6 +882,51 @@ fn recover_failed_attr_advances_for_binding_event_ref_and_static() {
 }
 
 #[test]
+fn literal_braces_outside_control_blocks_stay_in_text() {
+    let parsed = parse("<p>Use {name}</p>", "brace.html");
+    assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+    let Some(Node::Element(el)) = parsed.template.nodes.first() else {
+        panic!("expected element");
+    };
+    let text: String = el
+        .children
+        .iter()
+        .filter_map(|n| match n {
+            Node::Text(t, _) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        text.contains('{') && text.contains('}') && text.contains("name"),
+        "literal braces must remain: {text:?} children={:?}",
+        el.children
+    );
+}
+
+#[test]
+fn malformed_binding_without_equals_preserves_following_attrs() {
+    let parsed = parse(r#"<div [value] id="kept"></div>"#, "noval.html");
+    assert!(
+        parsed
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("expected '='")),
+        "{:?}",
+        parsed.diagnostics
+    );
+    let Some(Node::Element(el)) = parsed.template.nodes.first() else {
+        panic!("expected element");
+    };
+    assert!(
+        el.attrs.iter().any(
+            |a| matches!(a, Attr::Static { name, value: Some(v), .. } if name == "id" && v == "kept")
+        ),
+        "{:?}",
+        el.attrs
+    );
+}
+
+#[test]
 fn style_width_binding_parses_and_preserves_following_attrs() {
     let parsed = parse(
         r#"<div [style.width]="percent" id="meter" [class.dark]="on"></div>"#,

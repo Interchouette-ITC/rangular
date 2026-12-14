@@ -333,9 +333,9 @@ fn decl_tokens_layout(prop: &str, value: &str) -> Option<TokenStream> {
         "max-width" => length_method("max_w", value),
         "max-height" => length_method("max_h", value),
         "flex" => match value.trim() {
-            "1" | "1 1 0%" | "1 1 0" | "1 1 auto" => Some(quote! { .flex_1() }),
+            "1" | "1 1 0%" | "1 1 0" => Some(quote! { .flex_1() }),
             "none" => Some(quote! { .flex_none() }),
-            "auto" => Some(quote! { .flex_auto() }),
+            "auto" | "1 1 auto" => Some(quote! { .flex_auto() }),
             "initial" => Some(quote! { .flex_initial() }),
             _ => None,
         },
@@ -630,8 +630,29 @@ fn border_edge_shorthand_tokens(edge_method: &str, value: &str) -> Option<TokenS
         let ident = syn::Ident::new(&format!("{edge_method}_0"), proc_macro2::Span::call_site());
         return Some(quote! { .#ident() });
     }
-    let mut parts = value.split_whitespace();
-    let width = parts.next()?;
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    // Style before width: `none` zeros the edge; unsupported styles reject.
+    let mut style: Option<&str> = None;
+    let mut width: Option<&str> = None;
+    for part in &parts {
+        match *part {
+            "none" | "solid" | "dashed" | "dotted" => style = Some(part),
+            // Hex is accepted but not applied: GPUI has one border color, so an
+            // edge shorthand must not emit global `.border_color`.
+            token if token.starts_with('#') => {}
+            token if parse_px(token).is_some() || token == "0" => width = Some(token),
+            // Named / other color tokens cannot be mapped: reject (RANG324).
+            _ => return None,
+        }
+    }
+    if matches!(style, Some("none")) || width == Some("0") || width == Some("0px") {
+        let ident = syn::Ident::new(&format!("{edge_method}_0"), proc_macro2::Span::call_site());
+        return Some(quote! { .#ident() });
+    }
+    if matches!(style, Some("dashed" | "dotted")) {
+        return None;
+    }
+    let width = width?;
     let px = parse_px(width)?;
     let width_tokens = if (px - 1.0).abs() < f32::EPSILON {
         let ident = syn::Ident::new(&format!("{edge_method}_1"), proc_macro2::Span::call_site());
@@ -646,22 +667,7 @@ fn border_edge_shorthand_tokens(edge_method: &str, value: &str) -> Option<TokenS
         let ident = syn::Ident::new(edge_method, proc_macro2::Span::call_site());
         quote! { .#ident(gpui::px(#px)) }
     };
-    let mut color: Option<&str> = None;
-    for part in parts {
-        if part == "solid" || part == "dashed" || part == "dotted" || part == "none" {
-            continue;
-        }
-        color = part.starts_with('#').then_some(part).or(color);
-    }
-    match color {
-        Some(hex) => {
-            let color_tokens = color_method("border_color", hex)?;
-            let mut out = width_tokens;
-            out.extend(color_tokens);
-            Some(out)
-        }
-        None => Some(width_tokens),
-    }
+    Some(width_tokens)
 }
 
 fn length_method(method: &str, value: &str) -> Option<TokenStream> {
@@ -1228,10 +1234,8 @@ mod tests {
         assert!(sheet.ok(), "{:?}", sheet.issues);
         let tokens = style_chain_for_reporting(Some(&sheet), "div", &[], false).to_string();
         assert!(tokens.contains("border_b"), "{tokens}");
-        assert!(
-            tokens.contains("border_color") || tokens.contains("rgb"),
-            "{tokens}"
-        );
+        // Edge shorthand emits width only (no global border_color override).
+        assert!(!tokens.contains("border_color"), "{tokens}");
     }
 
     #[test]
@@ -1311,6 +1315,13 @@ mod tests {
         .expect("flex auto")
         .to_string();
         assert!(auto.contains("flex_auto"), "{auto}");
+        let one_auto = decl_tokens(&GpuiDecl {
+            property: "flex".into(),
+            value: "1 1 auto".into(),
+        })
+        .expect("flex 1 1 auto")
+        .to_string();
+        assert!(one_auto.contains("flex_auto"), "{one_auto}");
         let initial = decl_tokens(&GpuiDecl {
             property: "flex".into(),
             value: "initial".into(),
@@ -1375,5 +1386,20 @@ mod tests {
         );
         let bare = border_shorthand_tokens("1px solid").expect("shorthand width only");
         assert_ne!(bare.to_string(), "");
+        let none_style = decl_tokens(&GpuiDecl {
+            property: "border-bottom".into(),
+            value: "1px none #123456".into(),
+        })
+        .expect("none style zeros edge")
+        .to_string();
+        assert!(none_style.contains("border_b_0"), "{none_style}");
+        assert!(
+            decl_tokens(&GpuiDecl {
+                property: "border-bottom".into(),
+                value: "1px solid red".into(),
+            })
+            .is_none(),
+            "named edge colors must reject"
+        );
     }
 }

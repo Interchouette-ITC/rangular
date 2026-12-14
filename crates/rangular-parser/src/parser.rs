@@ -42,6 +42,8 @@ struct Parser<'src> {
     pos: usize,
     diagnostics: Vec<Diagnostic>,
     parse_head_scripts_raw: bool,
+    /// Depth while inside `@if` / `@for` `{ … }` bodies (brace-aware text).
+    control_brace_depth: usize,
 }
 
 impl<'src> Parser<'src> {
@@ -60,6 +62,7 @@ impl<'src> Parser<'src> {
             pos: 0,
             diagnostics: Vec::new(),
             parse_head_scripts_raw,
+            control_brace_depth: 0,
         };
         let mut nodes = Vec::new();
         if let Some(doctype) = p.parse_leading_doctype() {
@@ -347,6 +350,7 @@ impl<'src> Parser<'src> {
     }
 
     fn parse_braced_nodes(&mut self) -> Vec<Node> {
+        self.control_brace_depth += 1;
         let mut depth = 1;
         let mut nodes = Vec::new();
         while self.pos < self.src.len() && depth > 0 {
@@ -388,6 +392,7 @@ impl<'src> Parser<'src> {
                 self.bump();
             }
         }
+        self.control_brace_depth = self.control_brace_depth.saturating_sub(1);
         nodes
     }
 
@@ -415,9 +420,13 @@ impl<'src> Parser<'src> {
             {
                 break;
             }
-            // Stop at markup and `@if`/`@for` braces so ` { Hello }` does not
-            // swallow the closing `}` or following `@else`.
-            if matches!(self.peek(), Some('<' | '{' | '}')) {
+            // Stop at markup. Inside `@if`/`@for` bodies, also stop at `{`/`}`
+            // so plain-text branches do not swallow the closing brace. Outside
+            // control blocks, literal braces stay in the text (`Use {name}`).
+            if self.peek() == Some('<') {
+                break;
+            }
+            if self.control_brace_depth > 0 && matches!(self.peek(), Some('{' | '}')) {
                 break;
             }
             self.bump();
@@ -701,105 +710,78 @@ impl<'src> Parser<'src> {
     fn recover_failed_attr(&mut self, attr_start: usize) {
         // Guaranteed progress first. Binding/event/ref parsers already consumed
         // their opener (`pos > attr_start`). Static failures on a non-name
-        // opener (e.g. `@`) are still at `attr_start` and need this bump.
+        // opener (e.g. `=`) are still at `attr_start` and need this bump.
         if self.pos <= attr_start {
             self.bump();
         }
         let opener = self.src.get(attr_start..).and_then(|s| s.chars().next());
         match opener {
-            Some('[') => {
-                while let Some(ch) = self.peek() {
-                    if matches!(ch, '>' | '/') {
-                        break;
-                    }
-                    if ch == '"' || ch == '\'' {
-                        let _ = self.read_quoted();
-                        continue;
-                    }
-                    if ch == ']' {
-                        self.bump();
-                        break;
-                    }
-                    self.bump();
+            Some('[') => self.recover_bracket_attr(attr_start, ']'),
+            Some('(') => self.recover_bracket_attr(attr_start, ')'),
+            _ => self.recover_bare_attr(),
+        }
+    }
+
+    fn recover_bracket_attr(&mut self, attr_start: usize, closer: char) {
+        // If the failed parse already consumed through the closer, do not scan
+        // forward for another one (that would eat following attrs).
+        let already_closed = self
+            .src
+            .get(attr_start..self.pos)
+            .is_some_and(|s| s.contains(closer));
+        if !already_closed {
+            while let Some(ch) = self.peek() {
+                if matches!(ch, '>' | '/') {
+                    break;
                 }
-                self.skip_ws();
-                if self.peek() == Some('=') {
-                    self.bump();
-                    self.skip_ws();
-                    if matches!(self.peek(), Some('"' | '\'')) {
-                        let _ = self.read_quoted();
-                    } else {
-                        while let Some(ch) = self.peek() {
-                            if matches!(
-                                ch,
-                                ' ' | '\t'
-                                    | '\r'
-                                    | '\n'
-                                    | '\u{000c}'
-                                    | '>'
-                                    | '/'
-                                    | '['
-                                    | '('
-                                    | '*'
-                                    | '#'
-                                    | '@'
-                            ) {
-                                break;
-                            }
-                            self.bump();
-                        }
-                    }
+                if ch == '"' || ch == '\'' {
+                    let _ = self.read_quoted();
+                    continue;
                 }
+                if ch == closer {
+                    self.bump();
+                    break;
+                }
+                self.bump();
             }
-            Some('(') => {
-                while let Some(ch) = self.peek() {
-                    if matches!(ch, '>' | '/') {
-                        break;
-                    }
-                    if ch == '"' || ch == '\'' {
-                        let _ = self.read_quoted();
-                        continue;
-                    }
-                    if ch == ')' {
-                        self.bump();
-                        break;
-                    }
-                    self.bump();
-                }
-                self.skip_ws();
-                if self.peek() == Some('=') {
-                    self.bump();
-                    self.skip_ws();
-                    if matches!(self.peek(), Some('"' | '\'')) {
-                        let _ = self.read_quoted();
-                    }
-                }
+        }
+        self.skip_ws();
+        if self.peek() != Some('=') {
+            return;
+        }
+        self.bump();
+        self.skip_ws();
+        if matches!(self.peek(), Some('"' | '\'')) {
+            let _ = self.read_quoted();
+            return;
+        }
+        if closer != ']' {
+            return;
+        }
+        while let Some(ch) = self.peek() {
+            if matches!(
+                ch,
+                ' ' | '\t' | '\r' | '\n' | '\u{000c}' | '>' | '/' | '[' | '(' | '*' | '#' | '@'
+            ) {
+                break;
             }
-            _ => {
-                while let Some(ch) = self.peek() {
-                    if matches!(
-                        ch,
-                        ' ' | '\t'
-                            | '\r'
-                            | '\n'
-                            | '\u{000c}'
-                            | '>'
-                            | '/'
-                            | '['
-                            | '('
-                            | '*'
-                            | '#'
-                            | '@'
-                    ) {
-                        break;
-                    }
-                    if ch == '"' || ch == '\'' {
-                        let _ = self.read_quoted();
-                        break;
-                    }
-                    self.bump();
-                }
+            self.bump();
+        }
+    }
+
+    fn recover_bare_attr(&mut self) {
+        while let Some(ch) = self.peek() {
+            if matches!(
+                ch,
+                ' ' | '\t' | '\r' | '\n' | '\u{000c}' | '>' | '/' | '[' | '(' | '*' | '#' | '@'
+            ) {
+                break;
             }
+            if ch == '"' || ch == '\'' {
+                let _ = self.read_quoted();
+                break;
+            }
+            self.bump();
         }
     }
 
@@ -1308,6 +1290,7 @@ mod coverage_edges {
             pos: 0,
             diagnostics: Vec::new(),
             parse_head_scripts_raw: false,
+            control_brace_depth: 0,
         };
         assert!(p.parse_text().is_none());
     }
@@ -1320,6 +1303,7 @@ mod coverage_edges {
             pos: 0,
             diagnostics: Vec::new(),
             parse_head_scripts_raw: false,
+            control_brace_depth: 0,
         };
         p.consume_close_tag("div");
         assert_eq!(p.pos, 0);
@@ -1334,6 +1318,7 @@ mod coverage_edges {
             pos: 0,
             diagnostics: Vec::new(),
             parse_head_scripts_raw: false,
+            control_brace_depth: 0,
         };
         p.consume_close_tag("span");
         assert_eq!(p.pos, 0);
@@ -1514,6 +1499,7 @@ mod coverage_edges {
             pos: 0,
             diagnostics: Vec::new(),
             parse_head_scripts_raw: true,
+            control_brace_depth: 0,
         };
 
         assert_eq!(parser.json_ld_interpolation_offset(0, source.len()), None);
@@ -1555,6 +1541,7 @@ mod coverage_edges {
                 pos: 0,
                 diagnostics: Vec::new(),
                 parse_head_scripts_raw: true,
+                control_brace_depth: 0,
             };
             assert!(
                 !parser.is_script_close_at(0),
