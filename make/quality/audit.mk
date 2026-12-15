@@ -3,8 +3,10 @@
 .PHONY: audit deny machete outdated geiger
 
 ## Requires `cargo install cargo-audit`.
+## Workspace first, then demo-gpui (excluded from the workspace, shipped on Releases).
 audit:
 	cd $(ROOT) && $(CARGO) audit
+	cd $(ROOT)/demo-gpui && $(CARGO) audit
 
 ## Requires `cargo install cargo-deny`.
 deny:
