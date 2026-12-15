@@ -2434,10 +2434,11 @@ mod tests {
             assert!(parsed.ok(), "{i}: {:?}", parsed.diagnostics);
             let out = emit_gpui(&parsed.template, &format!("edge_{i}_view"));
             assert!(out.ok(), "{i}: {:?}", out.issues);
-            let file = syn::parse_file(&out.code).unwrap_or_else(|e| {
-                panic!("{i}: generated Rust failed to parse ({e}):\n{}", out.code)
-            });
-            assert!(!file.items.is_empty(), "{i}: expected items:\n{}", out.code);
+            assert!(
+                syn::parse_file(&out.code).is_ok_and(|file| !file.items.is_empty()),
+                "{i}: generated Rust failed to parse or had no items:\n{}",
+                out.code
+            );
             let compact = out.code.replace([' ', '\n'], "");
             for needle in *needles {
                 assert!(
@@ -2486,9 +2487,7 @@ mod tests {
             out.code
         );
         assert!(
-            compact.contains("__rangular_slot_foo_bar_2=__rangular_slot_foo_bar_2.clone()")
-                || compact
-                    .contains("let__rangular_slot_foo_bar_2=__rangular_slot_foo_bar_2.clone()"),
+            compact.contains("__rangular_slot_foo_bar_2=__rangular_slot_foo_bar_2.clone()"),
             "for-body clones must use allocated second collision name:\n{}",
             out.code
         );
