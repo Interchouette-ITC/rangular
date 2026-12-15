@@ -20,9 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that job.
 - `Release desktop` workflow_dispatch backfills a tag by building only
   assets still missing from that GitHub Release (no redo of existing files).
-- Pull-request CI skips the MSRV job (still runs on `dev` push and on the
-  release CI gate). Dev Docker image rebuild no longer triggers on
-  `demo-tauri/**` alone.
+- Dev Docker image rebuild no longer triggers on `demo-tauri/**` alone.
+- Release/desktop workflows use `upload-artifact@v7` and
+  `download-artifact@v8` (Node 24 runtimes).
+- CI runs MSRV on pull requests again; workspace tests run once via
+  `cargo llvm-cov` (`test · coverage`), not a separate `make test` job.
+- macOS Tauri release builds install Homebrew LLVM so `trunk` /
+  `arborium-sysroot` can compile for `wasm32-unknown-unknown` (Apple clang
+  cannot).
 
 ## [1.2.0] - 2026-12-15
 

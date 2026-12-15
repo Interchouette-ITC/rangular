@@ -58,29 +58,9 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: make lint
 
-  test:
-    name: workspace tests
-    needs: changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-      - name: Markdown-only
-        if: needs.changes.outputs.code != 'true'
-        run: echo "markdown-only; skipping heavy tests"
-      - uses: dtolnay/rust-toolchain@stable
-        if: needs.changes.outputs.code == 'true'
-      - uses: Swatinem/rust-cache@v2
-        if: needs.changes.outputs.code == 'true'
-      - name: Test
-        if: needs.changes.outputs.code == 'true'
-        run: make test
-
-  # Full MSRV on push to integration / release gate only (saves ~PR billable minutes).
   msrv:
     name: MSRV 1.100 · fmt · clippy · test · doc
     needs: changes
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -98,8 +78,8 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         with:
           key: msrv
-      # Only checks that compile the project; `make test` already runs the
-      # no-panic tests. audit/deny are dependency policy and stay on stable.
+      # Compile-path gate on MSRV; stable suite + coverage is the coverage job.
+      # audit/deny stay on stable.
       - name: Lint, test and doc on Rust 1.100
         if: needs.changes.outputs.code == 'true'
         run: make lint test doc
@@ -261,8 +241,9 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: make audit && make deny
 
+  # llvm-cov runs the workspace suite once (no separate `make test` job).
   coverage:
-    name: coverage
+    name: test · coverage
     needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -270,7 +251,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Markdown-only
         if: needs.changes.outputs.code != 'true'
-        run: echo "markdown-only; skipping coverage"
+        run: echo "markdown-only; skipping test · coverage"
       - uses: dtolnay/rust-toolchain@stable
         if: needs.changes.outputs.code == 'true'
         with:
@@ -281,8 +262,8 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov
-      - name: Coverage
+          tool: cargo-llvm-cov@0.9.1
+      - name: Test with coverage
         if: needs.changes.outputs.code == 'true'
         run: make coverage
       - name: Upload to Codecov
