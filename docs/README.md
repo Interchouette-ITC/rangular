@@ -19,7 +19,9 @@ on the server (SSR), or server-rendered and hydrated in the browser.
 
 **Live:** [https://rangular.interchouette.net](https://rangular.interchouette.net)
 
-Pre-built desktop demos: **[GitHub Releases](https://github.com/Interchouette-ITC/rangular/releases)** (Linux `.deb` / AppImage, Windows NSIS). macOS not in v1.
+Pre-built desktop demos: **[GitHub Releases](https://github.com/Interchouette-ITC/rangular/releases)**
+(Tauri webview: Linux `.deb` / AppImage, Windows NSIS; native GPUI: Linux /
+Windows binaries). macOS not in v1.
 
 If you know Angular component files, you will feel at home. If you know Rust,
 you keep ownership of the real logic. **[rangular](https://github.com/Interchouette-ITC/rangular)**

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- GitHub Release attaches native `demo-gpui` binaries alongside Tauri
+  installers (`rangular-demo-gpui-*-linux-x86_64`,
+  `rangular-demo-gpui-*-windows-x64.exe`).
+
 ## [1.2.0] - 2026-12-15
 
 ### Added

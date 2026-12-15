@@ -3,9 +3,9 @@ name: Release
 # Create GitHub Release tag vX.Y.Z on the version commit. This workflow
 # validates the tag, reruns the full CI workflow (ci.yml) on the tagged commit,
 # and only once both pass pushes Docker :version+:latest, attaches
-# Linux/Windows Tauri installers (cargo tauri build + softprops upload), and
-# publishes the nine workspace crates to crates.io (non-draft, non-prerelease
-# releases only; see docs/RELEASING.md).
+# Linux/Windows Tauri installers and native GPUI demo binaries (softprops
+# upload), and publishes the nine workspace crates to crates.io (non-draft,
+# non-prerelease releases only; see docs/RELEASING.md).
 
 on:
   release:
@@ -42,6 +42,7 @@ jobs:
           VERSION="${TAG#v}"
           ROOT_VERSION="$(awk '/^\[workspace.package\]/{p=1;next} p&&/^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)"
           DESKTOP_VERSION="$(awk '/^version = /{gsub(/"/,"",$3); print $3; exit}' demo-tauri/src/Cargo.toml)"
+          GPUI_VERSION="$(awk '/^version = /{gsub(/"/,"",$3); print $3; exit}' demo-gpui/Cargo.toml)"
           TAURI_VERSION="$(python3 -c "import json; print(json.load(open('demo-tauri/src/tauri.conf.json'))['version'])")"
           if [ "$VERSION" != "$ROOT_VERSION" ]; then
             echo "Tag $VERSION != workspace Cargo.toml $ROOT_VERSION"
@@ -49,6 +50,10 @@ jobs:
           fi
           if [ "$VERSION" != "$DESKTOP_VERSION" ]; then
             echo "Tag $VERSION != demo-tauri Cargo.toml $DESKTOP_VERSION"
+            exit 1
+          fi
+          if [ "$VERSION" != "$GPUI_VERSION" ]; then
+            echo "Tag $VERSION != demo-gpui Cargo.toml $GPUI_VERSION"
             exit 1
           fi
           if [ "$VERSION" != "$TAURI_VERSION" ]; then
@@ -223,6 +228,78 @@ jobs:
             mapfile -t EXES < <(find demo-tauri/src/target/release/bundle/nsis -type f -name '*.exe' 2>/dev/null | sort)
             test "${#EXES[@]}" -ge 1 || { echo "missing NSIS .exe"; exit 1; }
             cp "${EXES[0]}" "release-assets/rangular-demo-${V}-windows-x64-setup.exe"
+          fi
+          ls -la release-assets
+
+      - name: Upload assets to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  desktop-gpui:
+    name: GPUI demo ${{ matrix.platform }}
+    needs: [validate, ci]
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-22.04
+          - platform: windows-latest
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Install Linux GPUI link deps
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libstdc++-14-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: demo-gpui -> target
+
+      - name: Build GPUI demo
+        working-directory: demo-gpui
+        run: cargo build --release
+
+      - name: Stage release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          V="${{ needs.validate.outputs.version }}"
+          if [ "${{ matrix.platform }}" = "ubuntu-22.04" ]; then
+            BIN="demo-gpui/target/release/rangular-demo-gpui"
+            test -f "$BIN" || { echo "missing $BIN"; exit 1; }
+            strip "$BIN" || true
+            OUT="release-assets/rangular-demo-gpui-${V}-linux-x86_64"
+            cp "$BIN" "$OUT"
+            chmod +x "$OUT"
+          else
+            BIN="demo-gpui/target/release/rangular-demo-gpui.exe"
+            test -f "$BIN" || { echo "missing $BIN"; exit 1; }
+            cp "$BIN" "release-assets/rangular-demo-gpui-${V}-windows-x64.exe"
           fi
           ls -la release-assets
 

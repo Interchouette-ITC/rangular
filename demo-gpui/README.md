@@ -53,6 +53,12 @@ make demo-gpui-build
 
 Software env vars: see `make demo-gpui-software` in [`make/demo.mk`](../make/demo.mk).
 
+Pre-built Linux and Windows binaries ship on
+**[GitHub Releases](https://github.com/Interchouette-ITC/rangular/releases)**
+as `rangular-demo-gpui-<version>-linux-x86_64` and
+`rangular-demo-gpui-<version>-windows-x64.exe` (same workflow as the Tauri
+webview installers).
+
 ## Honest limits
 
 - CODE rail is plain text (no Monaco).
