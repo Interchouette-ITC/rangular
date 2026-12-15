@@ -65,8 +65,14 @@ jobs:
           V: ${{ steps.tag.outputs.version }}
         run: |
           set -euo pipefail
-          mapfile -t HAVE < <(gh release view "$TAG" --json assets --jq '.assets[].name' | sort -u) \
+          # Capture status before parsing: process substitution hides gh failures from mapfile.
+          ASSET_NAMES="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort -u)" \
             || { echo "failed to list Release assets for $TAG"; exit 1; }
+          HAVE=()
+          while IFS= read -r line || [ -n "${line:-}" ]; do
+            [ -n "${line:-}" ] || continue
+            HAVE+=("$line")
+          done <<< "$ASSET_NAMES"
           has() {
             local n="$1"
             printf '%s\n' "${HAVE[@]}" | grep -Fxq "$n"
@@ -341,8 +347,13 @@ jobs:
           cd release-assets
           ls -la
           # Fresh inventory at write time: never replace an asset that already exists.
-          mapfile -t HAVE < <(gh release view "$TAG" --json assets --jq '.assets[].name' | sort -u) \
+          ASSET_NAMES="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort -u)" \
             || { echo "failed to list Release assets for $TAG"; exit 1; }
+          HAVE=()
+          while IFS= read -r line || [ -n "${line:-}" ]; do
+            [ -n "${line:-}" ] || continue
+            HAVE+=("$line")
+          done <<< "$ASSET_NAMES"
           has() {
             local n="$1"
             printf '%s\n' "${HAVE[@]}" | grep -Fxq "$n"

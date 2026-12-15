@@ -127,9 +127,12 @@ all nine packages at the new version.
 
 ## Backfill missing desktop assets
 
-If a published Release is missing some Tauri or GPUI demos (for example after
-a partial run), use [`release-desktop.yml`](../.github/workflows/release-desktop.yml):
+If a published **stable** Release is missing some Tauri or GPUI demos (for
+example after a partial run), use
+[`release-desktop.yml`](../.github/workflows/release-desktop.yml):
 **Actions → Release desktop →** set `tag` to the existing `vX.Y.Z`.
+Draft and prerelease Releases are rejected; repair those with a local build and
+`gh release upload`, or republish as stable first.
 
 The prepare job checks out `refs/tags/vX.Y.Z`, lists assets already on that
 Release, and builds **only** the missing legs. GPUI legs are skipped when the
