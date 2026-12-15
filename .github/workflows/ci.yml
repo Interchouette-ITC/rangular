@@ -76,9 +76,11 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: make test
 
+  # Full MSRV on push to integration / release gate only (saves ~PR billable minutes).
   msrv:
     name: MSRV 1.100 · fmt · clippy · test · doc
     needs: changes
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

@@ -13,6 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arm64/x86_64) and unsigned Tauri macOS `.dmg` installers alongside the
   existing Linux/Windows Tauri bundles.
 
+### Changed
+
+- Release desktop builders upload Actions artifacts only; `publish-desktop`
+  verifies the full inventory before Release upload, and crates.io waits on
+  that job.
+- `Release desktop` workflow_dispatch backfills a tag by building only
+  assets still missing from that GitHub Release (no redo of existing files).
+- Pull-request CI skips the MSRV job (still runs on `dev` push and on the
+  release CI gate). Dev Docker image rebuild no longer triggers on
+  `demo-tauri/**` alone.
+
 ## [1.2.0] - 2026-12-15
 
 ### Added

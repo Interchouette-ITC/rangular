@@ -3,15 +3,16 @@
 All nine workspace packages share one version (`[workspace.package]` in the
 root `Cargo.toml`) and are released together: GitHub Release, Docker image,
 Tauri installers (including unsigned macOS `.dmg`), native GPUI demo binaries,
-and crates.io.
+and crates.io. Crates.io publication waits until the full desktop asset
+inventory is on the Release.
 
 ## Packages
 
-| Package            | Audience                                   |
-| ------------------ | ------------------------------------------ |
-| `rangular`         | Applications (`[dependencies]`)            |
-| `rangular-build`   | Applications (`[build-dependencies]`)      |
-| other seven        | Implementation crates behind the facade    |
+| Package          | Audience                                |
+| ---------------- | --------------------------------------- |
+| `rangular`       | Applications (`[dependencies]`)         |
+| `rangular-build` | Applications (`[build-dependencies]`)   |
+| other seven      | Implementation crates behind the facade |
 
 The implementation crates are published only because Cargo requires every
 registry dependency of `rangular` / `rangular-build` to be on crates.io.
@@ -56,6 +57,7 @@ and fails if it drifts from the workspace members.
    builds every package from its `.crate` file against a temporary local
    registry, so dependents are verified before their dependencies are on
    crates.io.
+
 4. Merge, wait for CI and the dev Docker image, then create the GitHub
    Release with tag `vx.y.z` (published, not draft or pre-release). The
    release workflow reruns CI on the tag anyway, so a red check blocks
@@ -67,9 +69,12 @@ and fails if it drifts from the workspace members.
 the workspace and demo versions, then runs the whole
 [`ci.yml`](../.github/workflows/ci.yml) workflow on the tagged commit (its `ci`
 job: lint, tests, MSRV 1.100, no-panic, demos, hydration, rustdoc,
-supply-chain, coverage). The `crates`, `docker`, `desktop` (Tauri), and
-`desktop-gpui` jobs need both `validate` and `ci`, so nothing is published
-unless every check passes. Then the `crates` job, on Rust 1.100:
+supply-chain, coverage). Desktop builders (`desktop`, `desktop-gpui`) only
+upload Actions artifacts (read-only checkout). `publish-desktop` downloads
+them, fails if any expected Tauri/GPUI asset for the version is missing, then
+uploads to the GitHub Release. `crates` needs `publish-desktop` (and CI), so
+crates.io cannot finish before demos are complete. `docker` still needs only
+`validate` and `ci`. Then the `crates` job, on Rust 1.100:
 
 1. runs `make publish-check` on the tag;
 2. runs `make/publish/publish-crates.sh publish` with the `CARGO_REGISTRY_TOKEN`
@@ -94,8 +99,10 @@ The job is serialized (`concurrency: crates-io-publish`) and skipped for
 draft and pre-release releases. The workflow runs on `release: created`, so a
 release saved as a draft and published later does not trigger it; publish
 from a clean checkout of the tag with `make/publish/publish-crates.sh publish`
-instead. That manual path bypasses the CI gate: confirm CI is green on the
-tagged commit first. A crates.io version cannot be replaced; fix
+instead. That manual path bypasses the CI and desktop asset gates. Confirm CI
+is green on the tagged commit, and confirm the Release has every expected
+Tauri and GPUI asset. If any asset is missing, backfill it first (see
+"Backfill missing desktop assets"). A crates.io version cannot be replaced; fix
 forward with a new patch release, or `cargo yank` a broken version.
 
 ## First publication (1.1.0)
@@ -117,3 +124,22 @@ run creates them:
 Only **publish-update** is required once the crates exist. Bump the version,
 follow the checklist, and create the GitHub Release; the workflow publishes
 all nine packages at the new version.
+
+## Backfill missing desktop assets
+
+If a published **stable** Release is missing some Tauri or GPUI demos (for
+example after a partial run), use
+[`release-desktop.yml`](../.github/workflows/release-desktop.yml):
+**Actions → Release desktop →** set `tag` to the existing `vX.Y.Z`.
+Only numeric tags matching `vX.Y.Z` are accepted. Draft or prerelease *status*
+on such a tag blocks the workflow until the Release is published stable.
+Tags like `v1.2.0-rc.1` fail the tag-format check even after you clear the
+prerelease flag: repair those with a local build and `gh release upload`.
+
+The prepare job checks out `refs/tags/vX.Y.Z`, lists assets already on that
+Release, and builds **only** the missing legs. GPUI legs are skipped when the
+tag has no `demo-gpui` tree (pre-1.2.0), so Tauri-only backfill still uploads.
+Build jobs check out the same tag ref. The publish job re-reads the Release
+inventory and uploads only filenames that are still absent (no overwrite).
+It does not touch crates.io or Docker, and does not re-run the release CI gate
+(maintainer-trusted repair for a published tag).
