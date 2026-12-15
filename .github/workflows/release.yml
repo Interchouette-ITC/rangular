@@ -244,7 +244,8 @@ jobs:
               cp "${EXES[0]}" "release-assets/rangular-demo-${V}-windows-x64-setup.exe"
               ;;
             *-apple-darwin)
-              mapfile -t DMGS < <(find demo-tauri/src/target/release/bundle/dmg -type f -name '*.dmg' 2>/dev/null | sort)
+              DMGS=()
+              while IFS= read -r dmg; do DMGS+=("$dmg"); done < <(find demo-tauri/src/target/release/bundle/dmg -type f -name '*.dmg' 2>/dev/null | sort)
               test "${#DMGS[@]}" -ge 1 || { echo "missing .dmg"; exit 1; }
               cp "${DMGS[0]}" "release-assets/rangular-demo-${V}-${ASSET}.dmg"
               ;;
@@ -271,7 +272,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             asset: linux-x86_64
           - os: windows-latest
             asset: windows-x64.exe
