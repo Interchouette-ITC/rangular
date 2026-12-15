@@ -30,8 +30,8 @@ jobs:
       gpui: ${{ steps.out.outputs.gpui }}
       need_publish: ${{ steps.out.outputs.need_publish }}
     steps:
-      - name: List Release assets and build matrices
-        id: out
+      - name: Validate tag and checkout
+        id: tag
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -47,8 +47,26 @@ jobs:
           read -r DRAFT PRERELEASE <<<"$STATE"
           [ "$DRAFT" = false ] || { echo "$TAG is still a draft"; exit 1; }
           [ "$PRERELEASE" = false ] || { echo "$TAG is a prerelease"; exit 1; }
-          V="${TAG#v}"
-          mapfile -t HAVE < <(gh release view "$TAG" --json assets --jq '.assets[].name' | sort -u)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: List Release assets and build matrices
+        id: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          V: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          mapfile -t HAVE < <(gh release view "$TAG" --json assets --jq '.assets[].name' | sort -u) \
+            || { echo "failed to list Release assets for $TAG"; exit 1; }
           has() {
             local n="$1"
             printf '%s\n' "${HAVE[@]}" | grep -Fxq "$n"
@@ -85,25 +103,29 @@ jobs:
             local row="$1"
             if [ "$GPUI" = '[]' ]; then GPUI="[$row]"; else GPUI="${GPUI%]},$row]"; fi
           }
-          if ! has "rangular-demo-gpui-${V}-linux-x86_64"; then
-            add_gpui '{"os":"ubuntu-24.04","asset":"linux-x86_64"}'
+          if [ ! -d demo-gpui ]; then
+            echo "skip all gpui (tag has no demo-gpui tree)"
           else
-            echo "skip gpui linux (already on Release)"
-          fi
-          if ! has "rangular-demo-gpui-${V}-windows-x64.exe"; then
-            add_gpui '{"os":"windows-latest","asset":"windows-x64.exe"}'
-          else
-            echo "skip gpui windows (already on Release)"
-          fi
-          if ! has "rangular-demo-gpui-${V}-aarch64-apple-darwin"; then
-            add_gpui '{"os":"macos-latest","asset":"aarch64-apple-darwin"}'
-          else
-            echo "skip gpui aarch64-apple-darwin (already on Release)"
-          fi
-          if ! has "rangular-demo-gpui-${V}-x86_64-apple-darwin"; then
-            add_gpui '{"os":"macos-15-intel","asset":"x86_64-apple-darwin"}'
-          else
-            echo "skip gpui x86_64-apple-darwin (already on Release)"
+            if ! has "rangular-demo-gpui-${V}-linux-x86_64"; then
+              add_gpui '{"os":"ubuntu-24.04","asset":"linux-x86_64"}'
+            else
+              echo "skip gpui linux (already on Release)"
+            fi
+            if ! has "rangular-demo-gpui-${V}-windows-x64.exe"; then
+              add_gpui '{"os":"windows-latest","asset":"windows-x64.exe"}'
+            else
+              echo "skip gpui windows (already on Release)"
+            fi
+            if ! has "rangular-demo-gpui-${V}-aarch64-apple-darwin"; then
+              add_gpui '{"os":"macos-latest","asset":"aarch64-apple-darwin"}'
+            else
+              echo "skip gpui aarch64-apple-darwin (already on Release)"
+            fi
+            if ! has "rangular-demo-gpui-${V}-x86_64-apple-darwin"; then
+              add_gpui '{"os":"macos-15-intel","asset":"x86_64-apple-darwin"}'
+            else
+              echo "skip gpui x86_64-apple-darwin (already on Release)"
+            fi
           fi
 
           NEED=false
@@ -134,7 +156,7 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
           persist-credentials: false
 
       - name: Install Linux WebKit deps
@@ -230,7 +252,7 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
           persist-credentials: false
 
       - name: Install Linux GPUI link deps

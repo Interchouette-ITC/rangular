@@ -99,8 +99,10 @@ The job is serialized (`concurrency: crates-io-publish`) and skipped for
 draft and pre-release releases. The workflow runs on `release: created`, so a
 release saved as a draft and published later does not trigger it; publish
 from a clean checkout of the tag with `make/publish/publish-crates.sh publish`
-instead. That manual path bypasses the CI gate: confirm CI is green on the
-tagged commit first. A crates.io version cannot be replaced; fix
+instead. That manual path bypasses the CI and desktop asset gates. Confirm CI
+is green on the tagged commit, and confirm the Release has every expected
+Tauri and GPUI asset. If any asset is missing, backfill it first (see
+"Backfill missing desktop assets"). A crates.io version cannot be replaced; fix
 forward with a new patch release, or `cargo yank` a broken version.
 
 ## First publication (1.1.0)
@@ -129,8 +131,10 @@ If a published Release is missing some Tauri or GPUI demos (for example after
 a partial run), use [`release-desktop.yml`](../.github/workflows/release-desktop.yml):
 **Actions → Release desktop →** set `tag` to the existing `vX.Y.Z`.
 
-The prepare job lists assets already on that Release and builds **only** the
-missing legs (Linux/Windows/macOS Tauri and GPUI names). Build jobs check out
-the requested tag (not the dispatch ref). The publish job re-reads the Release
+The prepare job checks out `refs/tags/vX.Y.Z`, lists assets already on that
+Release, and builds **only** the missing legs. GPUI legs are skipped when the
+tag has no `demo-gpui` tree (pre-1.2.0), so Tauri-only backfill still uploads.
+Build jobs check out the same tag ref. The publish job re-reads the Release
 inventory and uploads only filenames that are still absent (no overwrite).
-It does not touch crates.io or Docker.
+It does not touch crates.io or Docker, and does not re-run the release CI gate
+(maintainer-trusted repair for a published tag).
