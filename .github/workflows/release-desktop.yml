@@ -131,9 +131,10 @@ jobs:
         include: ${{ fromJSON(needs.prepare.outputs.tauri) }}
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout workflow ref
+      - name: Checkout release tag
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.prepare.outputs.tag }}
           persist-credentials: false
 
       - name: Install Linux WebKit deps
@@ -226,9 +227,10 @@ jobs:
         include: ${{ fromJSON(needs.prepare.outputs.gpui) }}
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout workflow ref
+      - name: Checkout release tag
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.prepare.outputs.tag }}
           persist-credentials: false
 
       - name: Install Linux GPUI link deps
@@ -312,14 +314,32 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
-          V: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           cd release-assets
           ls -la
-          # Upload whatever this run built (missing legs only). Existing
-          # Release assets are left alone except same-name clobber of new builds.
-          gh release upload "$TAG" ./* --clobber
-          echo "Uploaded newly built assets for $TAG"
+          # Fresh inventory at write time: never replace an asset that already exists.
+          mapfile -t HAVE < <(gh release view "$TAG" --json assets --jq '.assets[].name' | sort -u) \
+            || { echo "failed to list Release assets for $TAG"; exit 1; }
+          has() {
+            local n="$1"
+            printf '%s\n' "${HAVE[@]}" | grep -Fxq "$n"
+          }
+          UPLOAD=()
+          for f in *; do
+            [ -f "$f" ] || continue
+            if has "$f"; then
+              echo "skip upload (already on Release): $f"
+            else
+              UPLOAD+=("$f")
+            fi
+          done
+          if [ "${#UPLOAD[@]}" -eq 0 ]; then
+            echo "nothing new to upload for $TAG"
+          else
+            # No --clobber: concurrent same-name upload must fail, not overwrite.
+            gh release upload "$TAG" "${UPLOAD[@]}"
+            echo "Uploaded: ${UPLOAD[*]}"
+          fi
           echo "Full inventory:"
           gh release view "$TAG" --json assets --jq '.assets[].name' | sort

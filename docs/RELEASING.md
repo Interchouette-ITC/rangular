@@ -8,11 +8,11 @@ inventory is on the Release.
 
 ## Packages
 
-| Package            | Audience                                   |
-| ------------------ | ------------------------------------------ |
-| `rangular`         | Applications (`[dependencies]`)            |
-| `rangular-build`   | Applications (`[build-dependencies]`)      |
-| other seven        | Implementation crates behind the facade    |
+| Package          | Audience                                |
+| ---------------- | --------------------------------------- |
+| `rangular`       | Applications (`[dependencies]`)         |
+| `rangular-build` | Applications (`[build-dependencies]`)   |
+| other seven      | Implementation crates behind the facade |
 
 The implementation crates are published only because Cargo requires every
 registry dependency of `rangular` / `rangular-build` to be on crates.io.
@@ -57,6 +57,7 @@ and fails if it drifts from the workspace members.
    builds every package from its `.crate` file against a temporary local
    registry, so dependents are verified before their dependencies are on
    crates.io.
+
 4. Merge, wait for CI and the dev Docker image, then create the GitHub
    Release with tag `vx.y.z` (published, not draft or pre-release). The
    release workflow reruns CI on the tag anyway, so a red check blocks
@@ -129,6 +130,7 @@ a partial run), use [`release-desktop.yml`](../.github/workflows/release-desktop
 **Actions → Release desktop →** set `tag` to the existing `vX.Y.Z`.
 
 The prepare job lists assets already on that Release and builds **only** the
-missing legs (Linux/Windows/macOS Tauri and GPUI names). Existing files are
-not rebuilt. The publish job uploads the new files onto the same Release.
+missing legs (Linux/Windows/macOS Tauri and GPUI names). Build jobs check out
+the requested tag (not the dispatch ref). The publish job re-reads the Release
+inventory and uploads only filenames that are still absent (no overwrite).
 It does not touch crates.io or Docker.
