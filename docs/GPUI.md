@@ -293,18 +293,22 @@ Older 0-arg / 1-arg call sites (`|| …`, `|_| …`) do not match the generated
 signature. Update every projected factory to take three parameters:
 
 ```rust
+use rangular::gpui::once_slot;
+
 // Before (no longer compiles against generated views)
 shell_view(host, |_| label("Header").into_any_element(), children);
 
-// After
+// After: factories must be `Clone`. Rebuild cheap children in the closure, or
+// wrap a single-use owned `AnyElement` with `once_slot` (feature `gpui`).
 shell_view(
     host,
-    |_item, _index, _track| label("Header").into_any_element(),
-    |_item, _index, _track| children,
+    |_item, _index, _track| gpui::div().child("Header").into_any_element(),
+    once_slot(children),
 );
 ```
 
-Shared helpers can keep the old body and adapt at the call site:
+Shared helpers can keep the old body and adapt at the call site when every
+call rebuilds a fresh element (still `Clone`):
 
 ```rust
 fn header_label() -> gpui::AnyElement {
@@ -322,17 +326,19 @@ shell_view(
 
 Reusable factories may close over state. For a GPUI Kit control that must be
 consumed once per render, enable the `gpui` feature and wrap with
-`rangular::gpui::once_slot(control)` (panics if projected twice):
+`rangular::gpui::once_slot(control)` (panics if projected twice).
+`*Slots` fields share one factory type `F`, so convert every native control to
+`AnyElement` before `once_slot` when using the slots entry:
 
 ```rust
 use rangular::gpui::once_slot;
 
-// Feature `gpui` required.
+// Feature `gpui` required. Both fields use the same `once_slot` factory type.
 panel_view_slots(
     host,
     PanelSlots {
-        header: once_slot(native_search_field),
-        children: |_item, _index, _track| page.into_any_element(),
+        header: once_slot(native_search_field.into_any_element()),
+        children: once_slot(page.into_any_element()),
     },
 );
 ```

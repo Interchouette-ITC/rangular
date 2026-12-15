@@ -53,9 +53,7 @@ pub fn named_slots_panel(host: &GpuiHost<EmptyHost>, state: &NamedSlotsState) ->
     // `.named-slots__header` / `.named-slots__body` via GPUI SCSS flatten).
     named_slots_view(
         host,
-        move |_item, _index, _track| {
-            gpui::div().child(header_text.clone()).into_any_element()
-        },
+        move |_item, _index, _track| gpui::div().child(header_text.clone()).into_any_element(),
         move |_item, _index, _track| gpui::div().child(body_text.clone()).into_any_element(),
     )
 }

@@ -265,10 +265,7 @@ fn emit_slot_ident_edges(out_dir: &Path) {
             "slot_edge_bare_width_view",
             r#"<div [style.width]="value"></div>"#,
         ),
-        (
-            "slot_edge_title_view",
-            r#"<div [title]="hint">Open</div>"#,
-        ),
+        ("slot_edge_title_view", r#"<div [title]="hint">Open</div>"#),
         (
             "slot_edge_placeholder_view",
             r#"<div [placeholder]="seed"></div>"#,
