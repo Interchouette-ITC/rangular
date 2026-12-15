@@ -189,6 +189,14 @@ jobs:
             demo-tauri/src -> target
             demo-leptos -> target
 
+      # Apple clang has no wasm32 target; arborium-sysroot needs a real wasm CC.
+      - name: Install LLVM for wasm C (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm
+          echo "CC_wasm32_unknown_unknown=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=$(brew --prefix llvm)/bin/llvm-ar" >> "$GITHUB_ENV"
+
       - name: Install trunk
         run: cargo install --locked trunk --version 0.21.14
 
@@ -237,7 +245,7 @@ jobs:
           ls -la release-assets
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tauri-${{ matrix.asset }}
           path: release-assets/*
@@ -312,7 +320,7 @@ jobs:
           ls -la release-assets
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gpui-${{ matrix.asset }}
           path: release-assets/*
@@ -324,18 +332,20 @@ jobs:
     if: |
       always()
       && needs.prepare.outputs.need_publish == 'true'
-      && (needs.desktop.result == 'success' || needs.desktop.result == 'skipped')
-      && (needs.desktop-gpui.result == 'success' || needs.desktop-gpui.result == 'skipped')
+      && needs.desktop.result != 'cancelled'
+      && needs.desktop-gpui.result != 'cancelled'
+      && (needs.desktop.result == 'success' || needs.desktop-gpui.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Download new desktop artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: "{tauri-*,gpui-*}"
           path: release-assets
           merge-multiple: true
+          if-no-files-found: warn
 
       - name: Upload only new files to Release
         env:
