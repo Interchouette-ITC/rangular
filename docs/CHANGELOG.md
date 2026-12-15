@@ -15,11 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expanded GPUI author documentation: [`GPUI.md`](GPUI.md) (full app guide),
   [`GPUI-SCSS.md`](GPUI-SCSS.md) (style catalog), README GPUI quick start.
 - Best-effort `[style.width]` / `[style.height]` (and min/max) bindings,
-  including `%` / `px` / `em` / `rem` units; `[style.color]` → text color.
+  including `%` / `px` / `em` / `rem` units via `parse_style_length` /
+  `parse_style_em_px`; `[style.color]` → text color. Digit-leading slot fields
+  use `n123` (no shared `s_` prefix). Views with more than six named slots
+  (arity over seven with `host`) emit only `*_view_slots`.
+- `[title]` → GPUI `.tooltip`; `[placeholder]` → muted placeholder text.
 - Projection factories pass `(item, index, track_key)`; named selects also
   generate a `*Slots` struct and `*_view_slots` entry.
-- Optional `gpui` feature: `rangular::gpui::once_slot` for single-use native
-  controls in projection slots.
+- Optional `gpui` feature: `rangular::gpui::once_slot` and
+  `rangular::gpui::title_tooltip` (GPUI AOT `[title]` emit requires this feature).
 
 ### Changed
 
@@ -31,8 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bundle file.
 - Generated `*Slots` fields use select stems (`header`, `page`, …) instead of
   a shared `slot_` prefix; positional view params stay `slot_*`.
-- Unmapped GPUI property bindings (e.g. `[title]`, `[placeholder]`) report
-  **RANG411** instead of being dropped silently.
+- Unmapped GPUI property bindings report **RANG411** instead of being dropped
+  silently. Edge border shorthands with `#hex` emit `.border_color`. Bare
+  `[style.width]` unknown units skip the length builder (not silent `px(0)`).
 
 ### Fixed
 

@@ -634,12 +634,12 @@ fn border_edge_shorthand_tokens(edge_method: &str, value: &str) -> Option<TokenS
     // Style before width: `none` zeros the edge; unsupported styles reject.
     let mut style: Option<&str> = None;
     let mut width: Option<&str> = None;
+    let mut color: Option<&str> = None;
     for part in &parts {
         match *part {
             "none" | "solid" | "dashed" | "dotted" => style = Some(part),
-            // Hex is accepted but not applied: GPUI has one border color, so an
-            // edge shorthand must not emit global `.border_color`.
-            token if token.starts_with('#') => {}
+            // Same as full `border:`: GPUI has one border color; apply it.
+            token if token.starts_with('#') => color = Some(token),
             token if parse_px(token).is_some() || token == "0" => width = Some(token),
             // Named / other color tokens cannot be mapped: reject (RANG324).
             _ => return None,
@@ -654,7 +654,7 @@ fn border_edge_shorthand_tokens(edge_method: &str, value: &str) -> Option<TokenS
     }
     let width = width?;
     let px = parse_px(width)?;
-    let width_tokens = if (px - 1.0).abs() < f32::EPSILON {
+    let mut width_tokens = if (px - 1.0).abs() < f32::EPSILON {
         let ident = syn::Ident::new(&format!("{edge_method}_1"), proc_macro2::Span::call_site());
         quote! { .#ident() }
     } else if (px - 2.0).abs() < f32::EPSILON {
@@ -667,6 +667,9 @@ fn border_edge_shorthand_tokens(edge_method: &str, value: &str) -> Option<TokenS
         let ident = syn::Ident::new(edge_method, proc_macro2::Span::call_site());
         quote! { .#ident(gpui::px(#px)) }
     };
+    if let Some(hex) = color {
+        width_tokens.extend(color_method("border_color", hex)?);
+    }
     Some(width_tokens)
 }
 
@@ -1234,8 +1237,10 @@ mod tests {
         assert!(sheet.ok(), "{:?}", sheet.issues);
         let tokens = style_chain_for_reporting(Some(&sheet), "div", &[], false).to_string();
         assert!(tokens.contains("border_b"), "{tokens}");
-        // Edge shorthand emits width only (no global border_color override).
-        assert!(!tokens.contains("border_color"), "{tokens}");
+        assert!(
+            tokens.contains("border_color"),
+            "edge shorthand must emit border_color:\n{tokens}"
+        );
     }
 
     #[test]

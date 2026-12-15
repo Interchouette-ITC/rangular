@@ -3,7 +3,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{AnyElement, IntoElement};
+use gpui::prelude::*;
+use gpui::{AnyElement, AnyView, App, Context, IntoElement, Render, Window, div};
 
 /// Wrap a one-shot `IntoElement` as a reusable projection factory.
 ///
@@ -25,6 +26,22 @@ where
         cell.take()
             .expect("rangular::gpui::once_slot projected more than once")
     }
+}
+
+struct TitleTooltip(String);
+
+impl Render for TitleTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().px_2().py_1().child(self.0.clone())
+    }
+}
+
+/// Tooltip builder for generated `[title]` bindings (and hand-written GPUI views).
+///
+/// Requires the `gpui` feature on `rangular`.
+#[must_use]
+pub fn title_tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + Clone + 'static {
+    move |_window, cx| cx.new(|_| TitleTooltip(text.clone())).into()
 }
 
 #[cfg(test)]

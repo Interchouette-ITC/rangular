@@ -79,11 +79,11 @@ From [`gpui_style_emit.rs`](../crates/rangular-aot/src/gpui_style_emit.rs).
 | `align-items`, `justify-content` | flex alignment |
 | `gap` | one value → `.gap`; two values → `.gap_y` / `.gap_x` (row then column) |
 | `row-gap` / `column-gap` | `.gap_y` / `.gap_x` |
-| `border-top` / `border-right` / `border-bottom` / `border-left` | **width only** (color in the shorthand is ignored) |
+| `border-top` / `border-right` / `border-bottom` / `border-left` | width builders; `#hex` also sets `.border_color` (GPUI has one border color) |
 | `width`, `height`, `min-*`, `max-*` | lengths, `%` where supported |
 
-Edge shorthands such as `border-bottom: 1px solid #hex` set width only. Set
-color with `border-color` (or a full `border:` rule) separately.
+Edge shorthands such as `border-bottom: 1px solid #hex` emit width and
+`.border_color` (same global border color as a full `border:` rule).
 | `flex` | `1` → `.flex_1()`; `none` → `.flex_none()`; `auto` / `initial` mapped |
 | `flex-shrink`, `flex-wrap` | |
 | `grid-template-columns` | equal columns → `grid_cols(n)`; mixed tracks → flex emulation |
@@ -105,7 +105,7 @@ Shorthand `padding: 0.5rem 1rem` and `margin` two- to four-value forms are split
 | `background`, `background-color` | `.bg(rgb(...))` |
 | `color` | `.text_color` |
 | `opacity` | `.opacity` |
-| `border`, `border-width`, `border-color` | `.border_*` (use `border-color` or full `border:` for color; edge shorthands do not set color) |
+| `border`, `border-width`, `border-color` | `.border_*`; edge shorthands with `#hex` also set `.border_color` |
 | `border-radius` | `.rounded` / `.rounded_full` |
 | `font-size` | `.text_size(px)` or `.text_base` |
 | `font-weight` | `FontWeight::*` |

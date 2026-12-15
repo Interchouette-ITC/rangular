@@ -231,6 +231,38 @@ fn emit_slot_ident_edges(out_dir: &Path) {
             "slot_edge_collision_view",
             r#"<div><rg-content select="foo-bar"></rg-content><rg-content select="foo_bar"></rg-content></div>"#,
         ),
+        (
+            "slot_edge_three_numeric_view",
+            r#"<div>
+              <rg-content select="123"></rg-content>
+              <rg-content select="234"></rg-content>
+              <rg-content select="345"></rg-content>
+            </div>"#,
+        ),
+        (
+            "slot_edge_seven_areas_view",
+            r#"<div>
+              <rg-content select="area1"></rg-content>
+              <rg-content select="area2"></rg-content>
+              <rg-content select="area3"></rg-content>
+              <rg-content select="area4"></rg-content>
+              <rg-content select="area5"></rg-content>
+              <rg-content select="area6"></rg-content>
+              <rg-content select="area7"></rg-content>
+            </div>"#,
+        ),
+        (
+            "slot_edge_bare_width_view",
+            r#"<div [style.width]="value"></div>"#,
+        ),
+        (
+            "slot_edge_title_view",
+            r#"<div [title]="hint">Open</div>"#,
+        ),
+        (
+            "slot_edge_placeholder_view",
+            r#"<div [placeholder]="seed"></div>"#,
+        ),
     ];
     for (fn_name, html) in cases {
         let aot = rangular::aot::compile_named_gpui_with_styles(
