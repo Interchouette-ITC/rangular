@@ -302,7 +302,10 @@ use rangular::gpui::once_slot;
 // wrap a single-use owned `AnyElement` with `once_slot` (feature `gpui`).
 // Return the view (no trailing `;`) so `#[must_use]` is satisfied under
 // `RUSTFLAGS="-D warnings"`.
-fn render_shell(host: &GpuiHost<H>, children: gpui::AnyElement) -> impl gpui::IntoElement {
+fn render_shell<H: rangular::host::Host + 'static>(
+    host: &GpuiHost<H>,
+    children: gpui::AnyElement,
+) -> impl gpui::IntoElement {
     shell_view(
         host,
         |_item, _index, _track| gpui::div().child("Header").into_any_element(),
@@ -319,7 +322,9 @@ fn header_label() -> gpui::AnyElement {
     label("Header").into_any_element()
 }
 
-fn render_shell(host: &GpuiHost<H>) -> impl gpui::IntoElement {
+fn render_shell<H: rangular::host::Host + 'static>(
+    host: &GpuiHost<H>,
+) -> impl gpui::IntoElement {
     shell_view(
         host,
         |_item, _index, _track| header_label(),
@@ -340,7 +345,7 @@ consumed once per render, enable the `gpui` feature and wrap with
 use rangular::gpui::once_slot;
 
 // Feature `gpui` required. Both fields use the same `once_slot` factory type.
-fn render_panel(
+fn render_panel<H: rangular::host::Host + 'static>(
     host: &GpuiHost<H>,
     native_search_field: impl gpui::IntoElement,
     page: impl gpui::IntoElement,
