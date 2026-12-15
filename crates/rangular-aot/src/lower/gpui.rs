@@ -2226,6 +2226,23 @@ mod tests {
     }
 
     #[test]
+    fn value_with_placeholder_folds_empty_check() {
+        let src = r#"<input [value]="text" [placeholder]="hint" (input)="onInput($event)" />"#;
+        let parsed = parse(src, "value_ph.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "value_ph_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace([' ', '\n'], "");
+        assert!(
+            compact.contains("__rangular_value.is_empty()")
+                && compact.contains("opacity(0.5)")
+                && compact.contains("prop_str_scoped"),
+            "value+placeholder must emit empty-check muted placeholder:\n{}",
+            out.code
+        );
+    }
+
+    #[test]
     fn still_unmapped_property_binding_reports_rang411() {
         let src = r#"<div [aria-label]="label"></div>"#;
         let parsed = parse(src, "aria.html");
