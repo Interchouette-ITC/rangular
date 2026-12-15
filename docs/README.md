@@ -573,11 +573,13 @@ Leptos + Trunk build that uses rangular components can run inside that webview
 the same way it runs in Chrome. rangular still speaks DOM / wasm, not egui /
 iced / GTK.
 
-Pre-built installers (Linux `.deb` / AppImage, Windows NSIS) ship on
+Pre-built Tauri installers (Linux `.deb` / AppImage, Windows NSIS) and native
+GPUI demo binaries ship on
 **[GitHub Releases](https://github.com/Interchouette-ITC/rangular/releases)**.
-macOS is not in v1.
+macOS is not in v1. For a GPU-native window (no webview), see
+[`GPUI.md`](GPUI.md) and `make demo-gpui`.
 
-Local shell (same SPA as the browser demo):
+Local Tauri shell (same SPA as the browser demo):
 
 ```bash
 make demo-tauri
