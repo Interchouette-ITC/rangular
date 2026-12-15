@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release desktop builders upload Actions artifacts only; `publish-desktop`
   verifies the full inventory before Release upload, and crates.io waits on
   that job.
-- Pull-request CI skips MSRV and coverage (still run on `dev` push and on the
+- Pull-request CI skips the MSRV job (still runs on `dev` push and on the
   release CI gate). Dev Docker image rebuild no longer triggers on
   `demo-tauri/**` alone.
 
