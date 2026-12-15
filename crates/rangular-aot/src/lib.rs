@@ -22,7 +22,8 @@ pub use emit::{
 pub use error::{AotIssue, EmitResult, EmitTokens};
 pub use glue::HostCell;
 pub use glue_gpui::{
-    GpuiHost, StyleLength, hex_to_gpui_rgb, parse_style_em_px, parse_style_length,
+    GpuiHost, StyleLength, hex_to_gpui_rgb, parse_style_color, parse_style_em_px,
+    parse_style_length,
 };
 pub use lower::{
     emit_gpui, emit_gpui_tokens, emit_gpui_tokens_with_styles, emit_gpui_with_styles, emit_rust,
