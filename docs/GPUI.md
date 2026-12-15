@@ -74,8 +74,10 @@ name (ColorPicker and prebuilt GPUI stack):
 
 ```toml
 [dependencies]
-gpui = { package = "gpui-kit", version = "0.13" }
-rangular = { path = "../crates/rangular" }
+# Kit 1.0 pulls a matching GPUI 0.3 stack. Crate name stays `gpui` for AOT.
+gpui = { package = "gpui-kit", version = "1" }
+# Runtime helpers (`once_slot`, `title_tooltip`) need the `gpui` feature.
+rangular = { path = "../crates/rangular", features = ["gpui"] }
 
 [build-dependencies]
 # Option A (`rangular_build::build`):
@@ -85,7 +87,10 @@ rangular-build = { path = "../crates/rangular-build" }
 ```
 
 Use the repository path crates until crates.io packages ship the GPUI backend
-(`Config::backend` / `Backend::Gpui` and the AOT helpers above).
+(`Config::backend` / `Backend::Gpui` and the AOT helpers above). Select
+`Backend::Gpui` in `build.rs`. A generated `[title]` calls
+`rangular::gpui::title_tooltip`; without `features = ["gpui"]` rustc reports
+E0433 and names the missing feature.
 
 You do **not** need Leptos, `web-sys`, or Trunk for a GPUI-only app.
 
@@ -212,8 +217,8 @@ platform differences. **Leptos-only** is rejected or N/A on GPUI.
 | `[value]` / `[disabled]` / `[checked]` | DOM | mapped (text/color/checkbox semantics) |
 | `[title]` | DOM | `.tooltip` with host string |
 | `[placeholder]` | DOM | muted child text (with `[value]`: when empty) |
-| `[style.width]` / `[style.height]` (and min/max; `.px` / `.%` / `.vw` / `.vh` / `.em` / `.rem`) | DOM | length → `gpui::px` / `gpui::relative` (`em`/`rem` × 16; `%`/`vw`/`vh` as fraction); bare unknown / non-finite skip (not `px(0)`) |
-| `[style.color]` / `[style.background]` / `[style.background-color]` | DOM | `.text_color` / `.bg` via `parse_style_color` (hex + CSS named colors; Angular unit suffixes ignored) |
+| `[style.width]` / `[style.height]` (and min/max; `.px` / `.%` / `.vw` / `.vh` / `.em` / `.rem`) | DOM | length → `gpui::px` / `gpui::relative` (`em`/`rem` × 16; `%`/`vw`/`vh` are **parent-relative** fractions today, not window viewport); bare unknown / non-finite skip (not `px(0)`) |
+| `[style.color]` / `[style.background]` / `[style.background-color]` | DOM | `.text_color` / `.bg` via `parse_style_color` (hex + CSS named colors; Angular unit suffixes ignored; 8-digit `#RRGGBBAA` keeps RGB and discards alpha today) |
 | Other `[style.*]` props/units (e.g. `[style.opacity]`, `[style.height.pt]`) | DOM | **`RANG411`** (not applied) |
 | `input type="password"` | DOM | **`RANG411`**; use a native masked control + `once_slot` |
 | `input type="color"` | OS picker | **Partial:** kit `ColorPicker` in demo shell |
@@ -259,27 +264,28 @@ Summary:
 Default `<rg-content>` becomes a
 `children: impl Fn(&str, usize, &str) -> gpui::AnyElement + Clone + 'static`
 factory (`item`, `index`, `track_key`). Outside `@for`, generated calls pass
-`("", 0, "")`. Named `select="header"` becomes a positional parameter
-`slot_header` with the same shape.
+`("", 0, "")`. Named selects become positional parameters `slot_0`, `slot_1`, …
+in document order (index-based so pedantic Clippy does not flag similar stems
+such as `slot_123` / `slot_n123`).
 
 Templates with named selects also generate a `*Slots` struct and a
-`*_view_slots(host, slots)` entry; the positional multi-arg view remains.
-Struct fields use the select stem **without** the `slot_` prefix (`header`,
-`page`, `footer`, plus `children` when a default projection exists). The slots
-entry forwards `slots.header` into positional `slot_header`.
+`*_view_slots(host, slots)` entry; the positional multi-arg view remains when
+arity allows. Struct fields use the select stem **without** the `slot_` prefix
+(`header`, `page`, `footer`, `n123`, plus `children` when a default projection
+exists). The slots entry forwards `slots.header` into the matching positional
+`slot_N`. Generated factories are marked `#[must_use]`.
 
-Field and parameter names are allocated across the whole projection list so
-they stay valid, unique Rust identifiers: digit-leading selects become `n123`
-(no shared `s_` prefix), keywords gain a trailing `_` (`type` → `type_`), a
-named `select="children"` becomes `children_` when a default slot already owns
+Field names are allocated across the whole projection list so they stay valid,
+unique Rust identifiers: digit-leading selects become `n123` (no shared `s_`
+prefix), keywords gain a trailing `_` (`type` → `type_`), a named
+`select="children"` becomes `children_` when a default slot already owns
 `children`, and normalized collisions (`foo-bar` / `foo_bar`) get `_2`, `_3`, …
-suffixes on both the struct field and the matching `slot_*` parameter. When
-`host` plus slot parameters would exceed seven arguments, only
-`*_view_slots` is generated (no wide positional factory).
+suffixes on the struct field. When `host` plus slot parameters would exceed
+seven arguments, only `*_view_slots` is generated (no wide positional factory).
 
 Prefer `*_view_slots(host, Slots { … })` when every slot can share one factory
 type (same `F`). Distinct closure types still use the positional multi-arg view
-when it is generated.
+when it is generated. At seven named slots, the positional factory is omitted.
 
 ### Migrating to the 3-arg factory
 

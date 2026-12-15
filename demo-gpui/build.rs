@@ -239,6 +239,16 @@ fn emit_slot_ident_edges(out_dir: &Path) {
               <rg-content select="345"></rg-content>
             </div>"#,
         ),
+        // Digit-adjacent selects must not emit similar positional stems
+        // (`slot_123` / `slot_n123` / `slot_n123_2`).
+        (
+            "slot_edge_colliding_numeric_view",
+            r#"<div>
+              <rg-content select="123"></rg-content>
+              <rg-content select="n123"></rg-content>
+              <rg-content select="n123_2"></rg-content>
+            </div>"#,
+        ),
         (
             "slot_edge_seven_areas_view",
             r#"<div>
