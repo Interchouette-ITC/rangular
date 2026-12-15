@@ -2,7 +2,8 @@
 
 All nine workspace packages share one version (`[workspace.package]` in the
 root `Cargo.toml`) and are released together: GitHub Release, Docker image,
-Tauri installers, native GPUI demo binaries, and crates.io.
+Tauri installers (including unsigned macOS `.dmg`), native GPUI demo binaries,
+and crates.io.
 
 ## Packages
 

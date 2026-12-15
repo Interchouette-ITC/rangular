@@ -12,10 +12,10 @@ Pre-built bundles ship on **[GitHub Releases](https://github.com/Interchouette-I
 
 - Linux: `.deb` and AppImage
 - Windows: NSIS `.exe`
-- macOS: not in v1
+- macOS: unsigned `.dmg` (arm64 and Intel; Gatekeeper may warn on first open)
 
 Download from the latest release assets, then install or run the AppImage / setup
-exe. The browser demo stays at
+exe / dmg. The browser demo stays at
 [https://rangular.interchouette.net](https://rangular.interchouette.net).
 
 ## Run locally
