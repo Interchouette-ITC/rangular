@@ -3230,9 +3230,22 @@ mod tests {
         );
     }
 
+    fn mark_class_leaf() -> Node {
+        Node::Element(Element {
+            tag: "span".into(),
+            attrs: vec![Attr::Class {
+                name: "mark".into(),
+                expr: Expr::Ident("open".into()),
+                span: rangular_parser::Span::EMPTY,
+            }],
+            children: vec![],
+            span: rangular_parser::Span::EMPTY,
+            self_closing: false,
+        })
+    }
+
     #[test]
-    #[allow(clippy::too_many_lines)]
-    fn patch_gaps_empty_text_has_search_baselines_and_disabled() {
+    fn empty_whitespace_text_is_skipped() {
         let mut issues = Vec::new();
         let mut hoist = HoistState::new();
         let templates = HashMap::new();
@@ -3254,19 +3267,11 @@ mod tests {
             )
             .is_none()
         );
+    }
 
-        let class_expr = Expr::Ident("open".into());
-        let class_leaf = Node::Element(Element {
-            tag: "span".into(),
-            attrs: vec![Attr::Class {
-                name: "mark".into(),
-                expr: class_expr,
-                span: rangular_parser::Span::EMPTY,
-            }],
-            children: vec![],
-            span: rangular_parser::Span::EMPTY,
-            self_closing: false,
-        });
+    #[test]
+    fn find_class_binding_exprs_walks_elements_and_control_flow() {
+        let class_leaf = mark_class_leaf();
         let wrapped = Node::Element(Element {
             tag: "div".into(),
             attrs: vec![],
@@ -3335,7 +3340,7 @@ mod tests {
             find_class_binding_exprs(
                 &[Node::If(IfBlock {
                     cond: Expr::Ident("on".into()),
-                    then_branch: vec![class_leaf.clone()],
+                    then_branch: vec![class_leaf],
                     else_branch: None,
                     span: rangular_parser::Span::EMPTY,
                 })],
@@ -3344,11 +3349,16 @@ mod tests {
             .len(),
             1
         );
+    }
+
+    #[test]
+    fn find_class_binding_exprs_skips_non_element_nodes() {
+        let class_leaf = mark_class_leaf();
         assert_eq!(
             find_class_binding_exprs(
                 &[Node::NgTemplate(rangular_parser::NgTemplate {
                     name: "tpl".into(),
-                    body: vec![class_leaf.clone()],
+                    body: vec![class_leaf],
                     span: rangular_parser::Span::EMPTY,
                 })],
                 "mark"
@@ -3373,7 +3383,11 @@ mod tests {
             .len(),
             0
         );
+    }
 
+    #[test]
+    fn apply_has_class_styles_and_input_baselines() {
+        let class_leaf = mark_class_leaf();
         let mut sheet = GpuiStyleSheet::default();
         sheet.rules.push(rangular_css::GpuiRule {
             target: rangular_css::GpuiTarget::Has {
@@ -3403,6 +3417,12 @@ mod tests {
         };
         let mut hoist2 = HoistState::new();
         let empty_slots = HashMap::new();
+        let scope = Scope::root();
+        let slot_params = HashMap::new();
+        let ctx = LowerCtx {
+            styles: None,
+            slot_params: &slot_params,
+        };
         let styled = apply_has_class_styles(
             quote! { gpui::div() },
             &host_el,
@@ -3466,6 +3486,17 @@ mod tests {
         let out = emit_gpui_with_styles(&text_html.template, "fill_view", Some(&padded));
         assert!(out.ok(), "{:?}", out.issues);
         assert!(out.code.contains("w_full"), "{}", out.code);
+    }
+
+    #[test]
+    fn table_disabled_computed_and_for_emit() {
+        let templates = HashMap::new();
+        let slot_params = HashMap::new();
+        let ctx = LowerCtx {
+            styles: None,
+            slot_params: &slot_params,
+        };
+        let scope = Scope::root();
 
         let table = parse("<table><tr><th>h</th><td>c</td></tr></table>", "table.html");
         let out = emit_gpui(&table.template, "table_view");
@@ -3523,7 +3554,10 @@ mod tests {
             &ctx,
             None,
         );
+    }
 
+    #[test]
+    fn password_and_incomplete_input_bindings_report_rang411() {
         let pwd = parse(
             r#"<input type="password" [(value)]="secret" />"#,
             "pwd.html",
@@ -3560,7 +3594,10 @@ mod tests {
         let out = emit_gpui(&check_no_checked.template, "nocheck_view");
         assert!(!out.ok());
         assert!(out.issues.iter().any(|i| i.code == "RANG411"));
+    }
 
+    #[test]
+    fn accent_color_dual_and_readonly_input_emit() {
         let accent_only = parse(r#"<span [attr.data-accent]="accent">x</span>"#, "acc.html");
         let out = emit_gpui(&accent_only.template, "acc_view");
         assert!(out.ok(), "{:?}", out.issues);
@@ -3596,7 +3633,10 @@ mod tests {
             "{}",
             out.code
         );
+    }
 
+    #[test]
+    fn contents_loop_sites_and_bound_class_diagnostics() {
         let contents = compile_scss_to_gpui("div { display: contents; }");
         assert!(contents.ok(), "{:?}", contents.issues);
         let parsed = parse("<div></div>", "contents.html");

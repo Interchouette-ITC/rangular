@@ -77,20 +77,19 @@ name (ColorPicker and prebuilt GPUI stack):
 # Kit 1.0 pulls a matching GPUI 0.3 stack. Crate name stays `gpui` for AOT.
 gpui = { package = "gpui-kit", version = "1" }
 # Runtime helpers (`once_slot`, `title_tooltip`) need the `gpui` feature.
-rangular = { path = "../crates/rangular", features = ["gpui"] }
+rangular = { version = "1.2.0", features = ["gpui"] }
 
 [build-dependencies]
 # Option A (`rangular_build::build`):
-rangular-build = { path = "../crates/rangular-build" }
+rangular-build = "1.2.0"
 # Option B (manual AOT in build.rs, like demo-gpui):
-# rangular = { path = "../crates/rangular" }
+# rangular = { version = "1.2.0", features = ["gpui"] }
 ```
 
-Use the repository path crates until crates.io packages ship the GPUI backend
-(`Config::backend` / `Backend::Gpui` and the AOT helpers above). Select
-`Backend::Gpui` in `build.rs`. A generated `[title]` calls
-`rangular::gpui::title_tooltip`; without `features = ["gpui"]` rustc reports
-E0433 and names the missing feature.
+From a checkout or unreleased git tip, use path or git deps instead of the
+version pins above. Select `Backend::Gpui` in `build.rs`. A generated `[title]`
+calls `rangular::gpui::title_tooltip`; without `features = ["gpui"]` rustc
+reports E0433 and names the missing feature.
 
 You do **not** need Leptos, `web-sys`, or Trunk for a GPUI-only app.
 
