@@ -611,9 +611,9 @@ fn border_shorthand_tokens(value: &str) -> Option<TokenStream> {
         if part == "solid" || part == "dashed" || part == "dotted" || part == "none" {
             continue;
         }
-        if crate::glue_gpui::parse_style_color(part).is_some() {
-            color = Some(part);
-        }
+        color = crate::glue_gpui::parse_style_color(part)
+            .map(|_| part)
+            .or(color);
     }
     match color {
         Some(hex) => {
