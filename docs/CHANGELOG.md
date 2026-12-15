@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- GPUI optional dependency / `demo-gpui`: `gpui-kit` **1.0**.
 - GPUI `@if` emits branch elements directly (no empty wrapper `div` when false).
 - `flex: 1` / `flex: none` and two-value `gap` map to distinct GPUI builders;
   edge borders (`border-bottom`, …) are supported; strict sheets diagnose

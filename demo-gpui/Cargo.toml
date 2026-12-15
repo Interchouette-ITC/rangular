@@ -7,14 +7,14 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-# Smallest one-dep path to GPUI + ColorPicker (gpui-pre + base + component).
+# Smallest one-dep path to GPUI + ColorPicker (kit pulls the matching GPUI stack).
 # Crate name stays `gpui` so AOT-generated `gpui::div` keeps resolving.
-gpui = { package = "gpui-kit", version = "0.13" }
+gpui = { package = "gpui-kit", version = "1" }
 rangular = { path = "../crates/rangular", features = ["gpui"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "0.6"
-x11rb = "0.13"
+x11rb = "0.14"
 
 [build-dependencies]
 rangular = { path = "../crates/rangular" }
