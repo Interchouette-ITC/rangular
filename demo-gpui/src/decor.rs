@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use gpui::{div, ease_in_out, hsla, img, prelude::*, px, Animation, AnimationExt, BoxShadow};
+use gpui::{Animation, AnimationExt, BoxShadow, div, ease_in_out, hsla, img, prelude::*, px};
 
 use crate::assets::LOGO_PATH;
 use crate::demo_seed::seed_to_tick;

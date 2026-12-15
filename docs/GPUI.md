@@ -296,15 +296,19 @@ signature. Update every projected factory to take three parameters:
 use rangular::gpui::once_slot;
 
 // Before (no longer compiles against generated views)
-shell_view(host, |_| label("Header").into_any_element(), children);
+// shell_view(host, |_| label("Header").into_any_element(), children);
 
 // After: factories must be `Clone`. Rebuild cheap children in the closure, or
 // wrap a single-use owned `AnyElement` with `once_slot` (feature `gpui`).
-shell_view(
-    host,
-    |_item, _index, _track| gpui::div().child("Header").into_any_element(),
-    once_slot(children),
-);
+// Return the view (no trailing `;`) so `#[must_use]` is satisfied under
+// `RUSTFLAGS="-D warnings"`.
+fn render_shell(host: &GpuiHost<H>, children: gpui::AnyElement) -> impl gpui::IntoElement {
+    shell_view(
+        host,
+        |_item, _index, _track| gpui::div().child("Header").into_any_element(),
+        once_slot(children),
+    )
+}
 ```
 
 Shared helpers can keep the old body and adapt at the call site when every
@@ -315,11 +319,13 @@ fn header_label() -> gpui::AnyElement {
     label("Header").into_any_element()
 }
 
-shell_view(
-    host,
-    |_item, _index, _track| header_label(),
-    |_item, _index, _track| page_body(),
-);
+fn render_shell(host: &GpuiHost<H>) -> impl gpui::IntoElement {
+    shell_view(
+        host,
+        |_item, _index, _track| header_label(),
+        |_item, _index, _track| page_body(),
+    )
+}
 ```
 
 ### `once_slot` for single-use native controls
@@ -334,13 +340,19 @@ consumed once per render, enable the `gpui` feature and wrap with
 use rangular::gpui::once_slot;
 
 // Feature `gpui` required. Both fields use the same `once_slot` factory type.
-panel_view_slots(
-    host,
-    PanelSlots {
-        header: once_slot(native_search_field.into_any_element()),
-        children: once_slot(page.into_any_element()),
-    },
-);
+fn render_panel(
+    host: &GpuiHost<H>,
+    native_search_field: impl gpui::IntoElement,
+    page: impl gpui::IntoElement,
+) -> impl gpui::IntoElement {
+    panel_view_slots(
+        host,
+        PanelSlots {
+            header: once_slot(native_search_field.into_any_element()),
+            children: once_slot(page.into_any_element()),
+        },
+    )
+}
 ```
 
 ## CI, display, and Linux packages
