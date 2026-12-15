@@ -43,6 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GPUI positional projection parameters use `slot_0`, `slot_1`, … (index order)
+  so digit-adjacent selects no longer trip `clippy::similar_names`. Generated
+  view factories carry `#[must_use]` for public-module Clippy. Docs match Kit 1
+  with `features = ["gpui"]`, note parent-relative `vw`/`vh`, and show
+  `once_slot` render helpers that return the view (satisfy `#[must_use]`).
 - Attribute parse recovery always advances (no hang on malformed bindings such
   as `[foo.bar]` before `[style.*]` support).
 - Retry crates.io rate limits at the reported reset time during publication,

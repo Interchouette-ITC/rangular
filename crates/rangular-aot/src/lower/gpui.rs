@@ -242,6 +242,7 @@ fn wrap_gpui_fn(
     };
     if slot_names.is_empty() && has_proj {
         return quote! {
+            #[must_use]
             pub fn #ident<H: rangular::host::Host + 'static>(
                 #host_param,
                 children: #slot_fn,
@@ -264,6 +265,7 @@ fn wrap_gpui_fn(
         );
     }
     quote! {
+        #[must_use]
         pub fn #ident<H: rangular::host::Host + 'static>(
             #host_param,
         ) -> impl gpui::IntoElement {
@@ -288,10 +290,13 @@ fn wrap_named_slot_views(
     let mut struct_fields = Vec::new();
     let mut forward_args = Vec::new();
     let mut slot_lets_from_struct = Vec::new();
-    for slot in slot_names {
-        let pname = format_ident!("{}", slot.param);
+    // Positional args are `slot_0`, `slot_1`, … (index order). Named stems such as
+    // `slot_123` / `slot_n123` trip clippy::similar_names under pedantic lints.
+    // Struct fields keep the select stem (`n123`, `header`, …).
+    for (i, slot) in slot_names.iter().enumerate() {
+        let pname = format_ident!("slot_{i}");
         let field = format_ident!("{}", slot.field);
-        let stored = format_ident!("__rangular_{pname}");
+        let stored = format_ident!("__rangular_{}", slot.param);
         params.push(quote! { #pname: #slot_fn });
         lets.push(quote! { let #stored = #pname; });
         struct_fields.push(quote! { pub #field: F });
@@ -323,6 +328,7 @@ fn wrap_named_slot_views(
         return quote! {
             #slots_struct
 
+            #[must_use]
             #[allow(dead_code)]
             pub fn #slots_entry<H, F>(
                 #host_param,
@@ -341,6 +347,7 @@ fn wrap_named_slot_views(
     quote! {
         #slots_struct
 
+        #[must_use]
         pub fn #ident<H: rangular::host::Host + 'static>(
             #host_param,
             #(#params),*
@@ -350,6 +357,7 @@ fn wrap_named_slot_views(
             #body
         }
 
+        #[must_use]
         #[allow(dead_code)]
         pub fn #slots_entry<H, F>(
             host: &rangular::aot::GpuiHost<H>,
@@ -2037,7 +2045,11 @@ mod tests {
         assert!(parsed.ok(), "{:?}", parsed.diagnostics);
         let out = emit_gpui(&parsed.template, "shell_view");
         assert!(out.ok(), "{:?}", out.issues);
-        assert!(out.code.contains("slot_header"), "{}", out.code);
+        assert!(
+            out.code.contains("slot_0") && out.code.contains("__rangular_slot_header"),
+            "{}",
+            out.code
+        );
         assert!(
             out.code.contains("children") && out.code.contains("AnyElement"),
             "{}",
@@ -2196,7 +2208,7 @@ mod tests {
         assert!(out.ok(), "{:?}", out.issues);
         let compact = out.code.replace(' ', "");
         assert!(
-            compact.contains("slot_header:implFn(&str,usize,&str)->gpui::AnyElement"),
+            compact.contains("slot_0:implFn(&str,usize,&str)->gpui::AnyElement"),
             "{}",
             out.code
         );
@@ -2573,10 +2585,15 @@ mod tests {
             );
         }
         assert!(
-            compact.contains("slot_header:")
-                && compact.contains("slot_page:")
-                && compact.contains("slot_footer:"),
-            "positional params stay slot_*:\n{}",
+            compact.contains("slot_0:")
+                && compact.contains("slot_1:")
+                && compact.contains("slot_2:"),
+            "positional params are index-based slot_N:\n{}",
+            out.code
+        );
+        assert!(
+            out.code.contains("#[must_use]"),
+            "factories must be #[must_use]:\n{}",
             out.code
         );
     }
@@ -2589,22 +2606,22 @@ mod tests {
         let cases: &[(&str, &[&str])] = &[
             (
                 r#"<div><rg-content select="header"></rg-content></div>"#,
-                &["pubheader:F", "slot_header:", "slots.header"],
+                &["pubheader:F", "slot_0:", "slots.header"],
             ),
             (
                 r#"<div><rg-content select="123"></rg-content></div>"#,
-                &["pubn123:F", "slot_123:", "slots.n123"],
+                &["pubn123:F", "slot_0:", "slots.n123"],
             ),
             (
                 r#"<div><rg-content select="type"></rg-content></div>"#,
-                &["pubtype_:F", "slot_type:", "slots.type_"],
+                &["pubtype_:F", "slot_0:", "slots.type_"],
             ),
             (
                 r#"<div><rg-content select="children"></rg-content><rg-content></rg-content></div>"#,
                 &[
                     "pubchildren_:F",
                     "pubchildren:F",
-                    "slot_children:",
+                    "slot_0:",
                     "slots.children_",
                     "slots.children",
                 ],
@@ -2614,8 +2631,8 @@ mod tests {
                 &[
                     "pubfoo_bar:F",
                     "pubfoo_bar_2:F",
-                    "slot_foo_bar:",
-                    "slot_foo_bar_2:",
+                    "slot_0:",
+                    "slot_1:",
                     "slots.foo_bar",
                     "slots.foo_bar_2",
                 ],
@@ -2645,6 +2662,53 @@ mod tests {
                 out.code
             );
         }
+    }
+
+    #[test]
+    fn colliding_numeric_slot_params_use_indexes_not_similar_stems() {
+        // Selects 123 / n123 / n123_2 must not emit slot_123 / slot_n123 /
+        // slot_n123_2 (clippy::similar_names under pedantic).
+        let src = r#"
+            <div>
+              <rg-content select="123"></rg-content>
+              <rg-content select="n123"></rg-content>
+              <rg-content select="n123_2"></rg-content>
+            </div>
+        "#;
+        let parsed = parse(src, "names.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "names_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace([' ', '\n'], "");
+        assert!(
+            compact.contains("slot_0:")
+                && compact.contains("slot_1:")
+                && compact.contains("slot_2:"),
+            "positional args must be slot_N:\n{}",
+            out.code
+        );
+        assert!(
+            !compact.contains("slot_123:")
+                && !compact.contains("slot_n123:")
+                && !compact.contains("slot_n123_2:"),
+            "must not emit similar stem params:\n{}",
+            out.code
+        );
+        assert!(
+            compact.contains("pubn123:F")
+                && compact.contains("pubn123_2:F")
+                && compact.contains("pubn123_2_2:F")
+                && compact.contains("slots.n123")
+                && compact.contains("slots.n123_2")
+                && compact.contains("slots.n123_2_2"),
+            "Slots fields keep select stems with collision suffixes:\n{}",
+            out.code
+        );
+        assert!(
+            out.code.contains("#[must_use]"),
+            "exported factories need #[must_use]:\n{}",
+            out.code
+        );
     }
 
     #[test]
@@ -2736,8 +2800,8 @@ mod tests {
         assert!(out.ok(), "{:?}", out.issues);
         let compact = out.code.replace([' ', '\n'], "");
         assert!(
-            compact.contains("slot_foo_bar:") && compact.contains("slot_foo_bar_2:"),
-            "params must be unique:\n{}",
+            compact.contains("slot_0:") && compact.contains("slot_1:"),
+            "positional params must be unique indexes:\n{}",
             out.code
         );
         assert!(
