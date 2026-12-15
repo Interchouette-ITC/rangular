@@ -5,7 +5,7 @@ name: Release
 # builds Tauri + GPUI demos into artifacts (read-only), publishes them to the
 # Release only after the full inventory is present, then publishes crates.io
 # (gated on that desktop publish) and Docker :version+:latest. See
-# docs/RELEASING.md. For backfilling an existing tag, use release-desktop.yml.
+# docs/RELEASING.md.
 
 on:
   release:

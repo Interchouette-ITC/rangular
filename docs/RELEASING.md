@@ -121,12 +121,3 @@ run creates them:
 Only **publish-update** is required once the crates exist. Bump the version,
 follow the checklist, and create the GitHub Release; the workflow publishes
 all nine packages at the new version.
-
-## Backfill desktop assets
-
-If a published Release is missing Tauri or GPUI demos (or packaging CI landed
-after the tag), run **Actions → Release desktop → Run workflow** with the
-existing tag (for example `v1.2.0`). That workflow builds from the branch you
-dispatch from (usually `dev`), names assets with the tag version, verifies the
-full inventory, and uploads with `--clobber`. It does not touch crates.io or
-Docker.
