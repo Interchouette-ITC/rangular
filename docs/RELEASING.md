@@ -3,7 +3,8 @@
 All nine workspace packages share one version (`[workspace.package]` in the
 root `Cargo.toml`) and are released together: GitHub Release, Docker image,
 Tauri installers (including unsigned macOS `.dmg`), native GPUI demo binaries,
-and crates.io.
+and crates.io. Crates.io publication waits until the full desktop asset
+inventory is on the Release.
 
 ## Packages
 
@@ -67,9 +68,12 @@ and fails if it drifts from the workspace members.
 the workspace and demo versions, then runs the whole
 [`ci.yml`](../.github/workflows/ci.yml) workflow on the tagged commit (its `ci`
 job: lint, tests, MSRV 1.100, no-panic, demos, hydration, rustdoc,
-supply-chain, coverage). The `crates`, `docker`, `desktop` (Tauri), and
-`desktop-gpui` jobs need both `validate` and `ci`, so nothing is published
-unless every check passes. Then the `crates` job, on Rust 1.100:
+supply-chain, coverage). Desktop builders (`desktop`, `desktop-gpui`) only
+upload Actions artifacts (read-only checkout). `publish-desktop` downloads
+them, fails if any expected Tauri/GPUI asset for the version is missing, then
+uploads to the GitHub Release. `crates` needs `publish-desktop` (and CI), so
+crates.io cannot finish before demos are complete. `docker` still needs only
+`validate` and `ci`. Then the `crates` job, on Rust 1.100:
 
 1. runs `make publish-check` on the tag;
 2. runs `make/publish/publish-crates.sh publish` with the `CARGO_REGISTRY_TOKEN`
@@ -117,3 +121,12 @@ run creates them:
 Only **publish-update** is required once the crates exist. Bump the version,
 follow the checklist, and create the GitHub Release; the workflow publishes
 all nine packages at the new version.
+
+## Backfill desktop assets
+
+If a published Release is missing Tauri or GPUI demos (or packaging CI landed
+after the tag), run **Actions → Release desktop → Run workflow** with the
+existing tag (for example `v1.2.0`). That workflow builds from the branch you
+dispatch from (usually `dev`), names assets with the tag version, verifies the
+full inventory, and uploads with `--clobber`. It does not touch crates.io or
+Docker.

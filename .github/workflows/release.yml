@@ -2,10 +2,10 @@ name: Release
 
 # Create GitHub Release tag vX.Y.Z on the version commit. This workflow
 # validates the tag, reruns the full CI workflow (ci.yml) on the tagged commit,
-# and only once both pass pushes Docker :version+:latest, attaches
-# Tauri installers (Linux/Windows/macOS unsigned dmg) and native GPUI demo
-# binaries (softprops upload), and publishes the nine workspace crates to
-# crates.io (non-draft, non-prerelease releases only; see docs/RELEASING.md).
+# builds Tauri + GPUI demos into artifacts (read-only), publishes them to the
+# Release only after the full inventory is present, then publishes crates.io
+# (gated on that desktop publish) and Docker :version+:latest. See
+# docs/RELEASING.md. For backfilling an existing tag, use release-desktop.yml.
 
 on:
   release:
@@ -73,41 +73,6 @@ jobs:
     permissions:
       contents: write
 
-  crates:
-    name: Publish crates.io
-    needs: [validate, ci]
-    if: ${{ !github.event.release.draft && !github.event.release.prerelease }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    permissions:
-      contents: read
-    concurrency:
-      group: crates-io-publish
-      cancel-in-progress: false
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.release.tag_name }}
-
-      # Publish with the declared MSRV (`rust-version` in Cargo.toml).
-      - name: Install Rust 1.100
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.100"
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-
-      # Tests already ran on 1.100 in the CI gate (msrv job).
-      - name: Package and verify all crates
-        run: make publish-check
-
-      - name: Publish to crates.io
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: make/publish/publish-crates.sh publish
-
   docker:
     name: Docker :version + :latest
     needs: [validate, ci]
@@ -160,7 +125,7 @@ jobs:
     name: Tauri ${{ matrix.asset }}
     needs: [validate, ci]
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -257,18 +222,18 @@ jobs:
           esac
           ls -la release-assets
 
-      - name: Upload assets to GitHub Release
-        uses: softprops/action-gh-release@v3
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
         with:
-          files: release-assets/*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: tauri-${{ matrix.asset }}
+          path: release-assets/*
+          if-no-files-found: error
 
   desktop-gpui:
     name: GPUI demo ${{ matrix.asset }}
     needs: [validate, ci]
     permissions:
-      contents: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -339,9 +304,91 @@ jobs:
           fi
           ls -la release-assets
 
-      - name: Upload assets to GitHub Release
-        uses: softprops/action-gh-release@v3
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
         with:
-          files: release-assets/*
+          name: gpui-${{ matrix.asset }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-desktop:
+    name: Publish desktop assets
+    needs: [validate, desktop, desktop-gpui]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "{tauri-*,gpui-*}"
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify inventory and upload to Release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          V: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -la
+          missing=0
+          for f in \
+            "rangular-demo-${V}-linux-amd64.deb" \
+            "rangular-demo-${V}-linux-x86_64.AppImage" \
+            "rangular-demo-${V}-windows-x64-setup.exe" \
+            "rangular-demo-${V}-aarch64-apple-darwin.dmg" \
+            "rangular-demo-${V}-x86_64-apple-darwin.dmg" \
+            "rangular-demo-gpui-${V}-linux-x86_64" \
+            "rangular-demo-gpui-${V}-windows-x64.exe" \
+            "rangular-demo-gpui-${V}-aarch64-apple-darwin" \
+            "rangular-demo-gpui-${V}-x86_64-apple-darwin"
+          do
+            if [ ! -f "$f" ]; then
+              echo "missing asset: $f"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "desktop inventory incomplete; refusing Release upload and crates.io"
+            exit 1
+          fi
+          gh release upload "$TAG" ./* --clobber
+
+  crates:
+    name: Publish crates.io
+    needs: [validate, ci, publish-desktop]
+    if: ${{ !github.event.release.draft && !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    concurrency:
+      group: crates-io-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      # Publish with the declared MSRV (`rust-version` in Cargo.toml).
+      - name: Install Rust 1.100
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      # Tests already ran on 1.100 in the CI gate (msrv job).
+      - name: Package and verify all crates
+        run: make publish-check
+
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: make/publish/publish-crates.sh publish
