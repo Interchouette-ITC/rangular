@@ -3,9 +3,9 @@ name: Release
 # Create GitHub Release tag vX.Y.Z on the version commit. This workflow
 # validates the tag, reruns the full CI workflow (ci.yml) on the tagged commit,
 # and only once both pass pushes Docker :version+:latest, attaches
-# Linux/Windows Tauri installers (cargo tauri build + softprops upload), and
-# publishes the nine workspace crates to crates.io (non-draft, non-prerelease
-# releases only; see docs/RELEASING.md).
+# Tauri installers (Linux/Windows/macOS unsigned dmg) and native GPUI demo
+# binaries (softprops upload), and publishes the nine workspace crates to
+# crates.io (non-draft, non-prerelease releases only; see docs/RELEASING.md).
 
 on:
   release:
@@ -42,6 +42,7 @@ jobs:
           VERSION="${TAG#v}"
           ROOT_VERSION="$(awk '/^\[workspace.package\]/{p=1;next} p&&/^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)"
           DESKTOP_VERSION="$(awk '/^version = /{gsub(/"/,"",$3); print $3; exit}' demo-tauri/src/Cargo.toml)"
+          GPUI_VERSION="$(awk '/^version = /{gsub(/"/,"",$3); print $3; exit}' demo-gpui/Cargo.toml)"
           TAURI_VERSION="$(python3 -c "import json; print(json.load(open('demo-tauri/src/tauri.conf.json'))['version'])")"
           if [ "$VERSION" != "$ROOT_VERSION" ]; then
             echo "Tag $VERSION != workspace Cargo.toml $ROOT_VERSION"
@@ -49,6 +50,10 @@ jobs:
           fi
           if [ "$VERSION" != "$DESKTOP_VERSION" ]; then
             echo "Tag $VERSION != demo-tauri Cargo.toml $DESKTOP_VERSION"
+            exit 1
+          fi
+          if [ "$VERSION" != "$GPUI_VERSION" ]; then
+            echo "Tag $VERSION != demo-gpui Cargo.toml $GPUI_VERSION"
             exit 1
           fi
           if [ "$VERSION" != "$TAURI_VERSION" ]; then
@@ -152,7 +157,7 @@ jobs:
         run: make docker-push-release-ghcr-itc APP_VERSION=${{ needs.validate.outputs.version }}
 
   desktop:
-    name: Tauri ${{ matrix.platform }}
+    name: Tauri ${{ matrix.asset }}
     needs: [validate, ci]
     permissions:
       contents: write
@@ -160,19 +165,28 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: ubuntu-22.04
+          - os: ubuntu-22.04
             bundles: deb,appimage
-          - platform: windows-latest
+            asset: linux
+          - os: windows-latest
             bundles: nsis
-    runs-on: ${{ matrix.platform }}
+            asset: windows-x64
+          - os: macos-latest
+            bundles: dmg
+            asset: aarch64-apple-darwin
+          - os: macos-15-intel
+            bundles: dmg
+            asset: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
 
       - name: Install Linux WebKit deps
-        if: matrix.platform == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -201,8 +215,11 @@ jobs:
       - name: Install tauri-cli
         run: cargo install --locked tauri-cli --version '^2'
 
+      # Demo only: unsigned macOS builds (no Apple Developer cert / notarization).
       - name: Build Tauri bundles
         working-directory: demo-tauri/src
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: cargo tauri build --bundles ${{ matrix.bundles }}
 
       - name: Stage release assets
@@ -211,18 +228,114 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           V="${{ needs.validate.outputs.version }}"
-          if [ "${{ matrix.platform }}" = "ubuntu-22.04" ]; then
-            mapfile -t DEBS < <(find demo-tauri/src/target/release/bundle/deb -type f -name '*.deb' 2>/dev/null | sort)
-            mapfile -t APPS < <(find demo-tauri/src/target/release/bundle/appimage -type f -name '*.AppImage' 2>/dev/null | sort)
-            test "${#DEBS[@]}" -ge 1 || { echo "missing .deb"; exit 1; }
-            test "${#APPS[@]}" -ge 1 || { echo "missing AppImage"; exit 1; }
-            cp "${DEBS[0]}" "release-assets/rangular-demo-${V}-linux-amd64.deb"
-            cp "${APPS[0]}" "release-assets/rangular-demo-${V}-linux-x86_64.AppImage"
-            chmod +x "release-assets/rangular-demo-${V}-linux-x86_64.AppImage"
+          ASSET="${{ matrix.asset }}"
+          case "$ASSET" in
+            linux)
+              mapfile -t DEBS < <(find demo-tauri/src/target/release/bundle/deb -type f -name '*.deb' 2>/dev/null | sort)
+              mapfile -t APPS < <(find demo-tauri/src/target/release/bundle/appimage -type f -name '*.AppImage' 2>/dev/null | sort)
+              test "${#DEBS[@]}" -ge 1 || { echo "missing .deb"; exit 1; }
+              test "${#APPS[@]}" -ge 1 || { echo "missing AppImage"; exit 1; }
+              cp "${DEBS[0]}" "release-assets/rangular-demo-${V}-linux-amd64.deb"
+              cp "${APPS[0]}" "release-assets/rangular-demo-${V}-linux-x86_64.AppImage"
+              chmod +x "release-assets/rangular-demo-${V}-linux-x86_64.AppImage"
+              ;;
+            windows-x64)
+              mapfile -t EXES < <(find demo-tauri/src/target/release/bundle/nsis -type f -name '*.exe' 2>/dev/null | sort)
+              test "${#EXES[@]}" -ge 1 || { echo "missing NSIS .exe"; exit 1; }
+              cp "${EXES[0]}" "release-assets/rangular-demo-${V}-windows-x64-setup.exe"
+              ;;
+            *-apple-darwin)
+              DMGS=()
+              while IFS= read -r dmg; do DMGS+=("$dmg"); done < <(find demo-tauri/src/target/release/bundle/dmg -type f -name '*.dmg' 2>/dev/null | sort)
+              test "${#DMGS[@]}" -ge 1 || { echo "missing .dmg"; exit 1; }
+              cp "${DMGS[0]}" "release-assets/rangular-demo-${V}-${ASSET}.dmg"
+              ;;
+            *)
+              echo "unknown asset $ASSET"
+              exit 1
+              ;;
+          esac
+          ls -la release-assets
+
+      - name: Upload assets to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  desktop-gpui:
+    name: GPUI demo ${{ matrix.asset }}
+    needs: [validate, ci]
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset: linux-x86_64
+          - os: windows-latest
+            asset: windows-x64.exe
+          - os: macos-latest
+            asset: aarch64-apple-darwin
+          - os: macos-15-intel
+            asset: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+
+      - name: Install Linux GPUI link deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libstdc++-14-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: demo-gpui -> target
+
+      - name: Build GPUI demo
+        working-directory: demo-gpui
+        run: cargo build --release --locked
+
+      - name: Stage release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          V="${{ needs.validate.outputs.version }}"
+          ASSET="${{ matrix.asset }}"
+          if [ "$ASSET" = "windows-x64.exe" ]; then
+            BIN="demo-gpui/target/release/rangular-demo-gpui.exe"
+            test -f "$BIN" || { echo "missing $BIN"; exit 1; }
+            cp "$BIN" "release-assets/rangular-demo-gpui-${V}-${ASSET}"
           else
-            mapfile -t EXES < <(find demo-tauri/src/target/release/bundle/nsis -type f -name '*.exe' 2>/dev/null | sort)
-            test "${#EXES[@]}" -ge 1 || { echo "missing NSIS .exe"; exit 1; }
-            cp "${EXES[0]}" "release-assets/rangular-demo-${V}-windows-x64-setup.exe"
+            BIN="demo-gpui/target/release/rangular-demo-gpui"
+            test -f "$BIN" || { echo "missing $BIN"; exit 1; }
+            if [ "$ASSET" = "linux-x86_64" ]; then
+              strip "$BIN" || true
+            fi
+            OUT="release-assets/rangular-demo-gpui-${V}-${ASSET}"
+            cp "$BIN" "$OUT"
+            chmod +x "$OUT"
           fi
           ls -la release-assets
 

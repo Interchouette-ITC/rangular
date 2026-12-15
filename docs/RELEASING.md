@@ -2,7 +2,8 @@
 
 All nine workspace packages share one version (`[workspace.package]` in the
 root `Cargo.toml`) and are released together: GitHub Release, Docker image,
-Tauri installers, and crates.io.
+Tauri installers (including unsigned macOS `.dmg`), native GPUI demo binaries,
+and crates.io.
 
 ## Packages
 
@@ -66,9 +67,9 @@ and fails if it drifts from the workspace members.
 the workspace and demo versions, then runs the whole
 [`ci.yml`](../.github/workflows/ci.yml) workflow on the tagged commit (its `ci`
 job: lint, tests, MSRV 1.100, no-panic, demos, hydration, rustdoc,
-supply-chain, coverage). The `crates`, `docker` and `desktop` jobs need both
-`validate` and `ci`, so nothing is published unless every check passes. Then
-the `crates` job, on Rust 1.100:
+supply-chain, coverage). The `crates`, `docker`, `desktop` (Tauri), and
+`desktop-gpui` jobs need both `validate` and `ci`, so nothing is published
+unless every check passes. Then the `crates` job, on Rust 1.100:
 
 1. runs `make publish-check` on the tag;
 2. runs `make/publish/publish-crates.sh publish` with the `CARGO_REGISTRY_TOKEN`
