@@ -193,7 +193,10 @@ Fixture (named): [`tests/fixtures/components/named-slots/`](../tests/fixtures/co
 Default-only templates keep a single Leptos `Children` argument. Templates with
 `select` take additional `Children` params named from the select
 (`.header` → `slot_header`) plus `children` for the default slot when present.
-Runtime partitions projected roots with [`ProjectionBag`](../crates/rangular-runtime/src/slots.rs).
+Names are allocated across the projection list so they stay valid unique Rust
+identifiers (digit-leading stems, keywords, reserved `children`, normalized
+collisions). Runtime partitions projected roots with
+[`ProjectionBag`](../crates/rangular-runtime/src/slots.rs).
 
 ### `ng-template` and outlet
 

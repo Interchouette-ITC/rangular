@@ -33,6 +33,7 @@ fn main() {
         compile_panel(&components, &out_dir, dir, fn_name);
     }
 
+    emit_slot_ident_edges(&out_dir);
     emit_shell_styles(&manifest, &out_dir);
 }
 
@@ -205,6 +206,45 @@ fn emit_nav_link_active(out: &mut String, sheet: &GpuiStyleSheet) {
         out,
         "#[must_use]\npub fn demo_nav_link_active<I: gpui::Styled>(base: I) -> I {{\n    base{hover_chain}\n}}\n\n"
     );
+}
+
+/// Slot-ident edge cases: generated views must type-check under strict Clippy.
+fn emit_slot_ident_edges(out_dir: &Path) {
+    let cases: &[(&str, &str)] = &[
+        (
+            "slot_edge_header_view",
+            r#"<div><rg-content select="header"></rg-content></div>"#,
+        ),
+        (
+            "slot_edge_numeric_view",
+            r#"<div><rg-content select="123"></rg-content></div>"#,
+        ),
+        (
+            "slot_edge_keyword_view",
+            r#"<div><rg-content select="type"></rg-content></div>"#,
+        ),
+        (
+            "slot_edge_children_view",
+            r#"<div><rg-content select="children"></rg-content><rg-content></rg-content></div>"#,
+        ),
+        (
+            "slot_edge_collision_view",
+            r#"<div><rg-content select="foo-bar"></rg-content><rg-content select="foo_bar"></rg-content></div>"#,
+        ),
+    ];
+    for (fn_name, html) in cases {
+        let aot = rangular::aot::compile_named_gpui_with_styles(
+            html,
+            &format!("slot_ident_edges/{fn_name}.html"),
+            fn_name,
+            None,
+        );
+        assert!(aot.ok(), "slot ident edge {fn_name}: {:?}", aot.issues);
+        let rs_path = out_dir.join(format!("{fn_name}.rs"));
+        std::fs::write(&rs_path, &aot.code).unwrap_or_else(|err| {
+            panic!("write {}: {err}", rs_path.display());
+        });
+    }
 }
 
 fn compile_panel(components: &Path, out_dir: &Path, dir: &str, fn_name: &str) {

@@ -7,9 +7,9 @@ use quote::{format_ident, quote};
 use rangular_css::GpuiStyleSheet;
 use rangular_expr::Expr;
 use rangular_parser::{
-    Attr, Element, ForBlock, IfBlock, Node, Projection, Template, collect_ng_templates,
-    collect_projection_selects, has_default_projection, select_param_name,
-    select_struct_field_name, template_outlet_ref,
+    Attr, Element, ForBlock, IfBlock, Node, Projection, ProjectionSlotNames, Template,
+    allocate_projection_slot_names, collect_ng_templates, collect_projection_selects,
+    has_default_projection, template_outlet_ref,
 };
 
 use crate::error::{AotIssue, EmitResult, EmitTokens};
@@ -118,6 +118,14 @@ impl HoistState {
 
 struct LowerCtx<'a> {
     styles: Option<&'a GpuiStyleSheet>,
+    /// Named select → positional param (`slot_*`), allocated for the whole view.
+    slot_params: &'a HashMap<String, String>,
+}
+
+fn slot_param_name<'a>(ctx: &'a LowerCtx<'a>, select: &str) -> &'a str {
+    ctx.slot_params
+        .get(select)
+        .map_or("slot_named", String::as_str)
 }
 
 /// Emits a GPUI view factory as Rust source.
@@ -170,9 +178,19 @@ pub fn emit_gpui_tokens_with_styles(
     }
     let templates: HashMap<String, Vec<Node>> =
         collect_ng_templates(&template.nodes).into_iter().collect();
+    let selects = collect_projection_selects(&template.nodes);
+    let has_default = has_default_projection(&template.nodes);
+    let slot_names = allocate_projection_slot_names(&selects, has_default);
+    let slot_params: HashMap<String, String> = slot_names
+        .iter()
+        .map(|s| (s.select.clone(), s.param.clone()))
+        .collect();
     let scope = Scope::root();
     let mut hoist = HoistState::new();
-    let ctx = LowerCtx { styles };
+    let ctx = LowerCtx {
+        styles,
+        slot_params: &slot_params,
+    };
     let Some(body) = lower_nodes(
         &template.nodes,
         &mut issues,
@@ -187,7 +205,14 @@ pub fn emit_gpui_tokens_with_styles(
             issues,
         };
     };
-    let tokens = wrap_gpui_fn(fn_name, &hoist.prelude(), &body, &template.nodes);
+    let tokens = wrap_gpui_fn(
+        fn_name,
+        &hoist.prelude(),
+        &body,
+        &template.nodes,
+        &slot_names,
+        has_default,
+    );
     EmitTokens { tokens, issues }
 }
 
@@ -196,10 +221,10 @@ fn wrap_gpui_fn(
     prelude: &TokenStream,
     body: &TokenStream,
     nodes: &[Node],
+    slot_names: &[ProjectionSlotNames],
+    has_default: bool,
 ) -> TokenStream {
     let ident = format_ident!("{fn_name}");
-    let selects = collect_projection_selects(nodes);
-    let has_default = has_default_projection(nodes);
     let has_proj = has_projection(nodes);
     // Call sites must `use gpui::prelude::*` (same habit as Leptos `view!` in scope).
     let host_param = if template_uses_host(nodes) {
@@ -215,7 +240,7 @@ fn wrap_gpui_fn(
     let slot_fn = quote! {
         impl Fn(&str, usize, &str) -> gpui::AnyElement + Clone + 'static
     };
-    if selects.is_empty() && has_proj {
+    if slot_names.is_empty() && has_proj {
         return quote! {
             pub fn #ident<H: rangular::host::Host + 'static>(
                 #host_param,
@@ -227,14 +252,14 @@ fn wrap_gpui_fn(
             }
         };
     }
-    if !selects.is_empty() {
+    if !slot_names.is_empty() {
         let mut params = Vec::new();
         let mut lets = Vec::new();
         let mut struct_fields = Vec::new();
         let mut forward_args = Vec::new();
-        for select in &selects {
-            let pname = format_ident!("{}", select_param_name(select));
-            let field = format_ident!("{}", select_struct_field_name(select));
+        for slot in slot_names {
+            let pname = format_ident!("{}", slot.param);
+            let field = format_ident!("{}", slot.field);
             let stored = format_ident!("__rangular_{pname}");
             params.push(quote! { #pname: #slot_fn });
             lets.push(quote! { let #stored = #pname; });
@@ -449,7 +474,7 @@ fn lower_node(
             Some(select.as_ref().map_or_else(
                 || quote! { __rangular_projected(#call_args) },
                 |sel| {
-                    let pname = format_ident!("{}", select_param_name(sel));
+                    let pname = format_ident!("{}", slot_param_name(ctx, sel));
                     let stored = format_ident!("__rangular_{pname}");
                     quote! { #stored(#call_args) }
                 },
@@ -1504,26 +1529,39 @@ fn prop_binding_tokens(
         }
         // `src` is applied on the img element chain; binding is accepted, no prop tokens.
         "src" if is_img => Some(quote! {}),
-        name if name.starts_with("style.") => {
-            Some(style_binding_tokens(name, expr, hoist, loop_scope))
-        }
+        name if name.starts_with("style.") => style_binding_tokens(name, expr, hoist, loop_scope),
         _ => None,
     }
 }
 
+/// Maps supported `[style.*]` bindings. Unsupported property or unit → `None`
+/// so the caller reports **RANG411** (no silent drop).
+///
+/// Lengths: width/height/min/max with bare, `px`, `%` / `percent`, `em`, `rem`
+/// (`em`/`rem` use the same 16px root as SCSS `parse_px`). Color: `[style.color]`
+/// → `.text_color(gpui::rgb(...))` via hex host strings.
 fn style_binding_tokens(
     name: &str,
     expr: &Expr,
     hoist: &mut HoistState,
     loop_scope: &TokenStream,
-) -> TokenStream {
+) -> Option<TokenStream> {
     let rest = name.strip_prefix("style.").unwrap_or(name);
-    // Any trailing `.unit` is peeled so unknown units hit the `Some(_)` arm
-    // (supported: `px`, `%` / `percent`; others emit nothing).
     let (prop, unit) = match rest.rsplit_once('.') {
         Some((prop, unit)) if !prop.is_empty() && !unit.is_empty() => (prop, Some(unit)),
         _ => (rest, None),
     };
+    if prop == "color" {
+        if unit.is_some() {
+            return None;
+        }
+        let ex = hoist.hoist_expr(expr);
+        return Some(quote! {
+            .text_color(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
+                &host.prop_str_scoped(&#ex, #loop_scope),
+            )))
+        });
+    }
     let method = match prop {
         "width" => "w",
         "height" => "h",
@@ -1531,12 +1569,12 @@ fn style_binding_tokens(
         "min-height" => "min_h",
         "max-width" => "max_w",
         "max-height" => "max_h",
-        _ => return quote! {},
+        _ => return None,
     };
     let method_ident = format_ident!("{method}");
     let ex = hoist.hoist_expr(expr);
     match unit {
-        Some("%" | "percent") => quote! {
+        Some("%" | "percent") => Some(quote! {
             .#method_ident(gpui::relative(
                 host.prop_str_scoped(&#ex, #loop_scope)
                     .trim()
@@ -1545,8 +1583,8 @@ fn style_binding_tokens(
                     .unwrap_or(0.)
                     / 100.,
             ))
-        },
-        Some("px") => quote! {
+        }),
+        Some("px") => Some(quote! {
             .#method_ident(gpui::px(
                 host.prop_str_scoped(&#ex, #loop_scope)
                     .trim()
@@ -1554,8 +1592,22 @@ fn style_binding_tokens(
                     .parse::<f32>()
                     .unwrap_or(0.),
             ))
-        },
-        None => quote! {
+        }),
+        Some("em" | "rem") => Some(quote! {
+            .#method_ident(gpui::px({
+                let __rangular_style = host.prop_str_scoped(&#ex, #loop_scope);
+                let __rangular_style = __rangular_style.trim();
+                let __rangular_em = __rangular_style
+                    .strip_suffix("rem")
+                    .or_else(|| __rangular_style.strip_suffix("em"))
+                    .unwrap_or(__rangular_style)
+                    .trim()
+                    .parse::<f32>()
+                    .unwrap_or(0.);
+                __rangular_em * 16.
+            }))
+        }),
+        None => Some(quote! {
             .#method_ident({
                 let __rangular_style = host.prop_str_scoped(&#ex, #loop_scope);
                 let __rangular_style = __rangular_style.trim();
@@ -1563,6 +1615,11 @@ fn style_binding_tokens(
                     __rangular_style.strip_suffix('%')
                 {
                     gpui::relative(__rangular_pct.parse::<f32>().unwrap_or(0.) / 100.).into()
+                } else if let Some(__rangular_em) = __rangular_style
+                    .strip_suffix("rem")
+                    .or_else(|| __rangular_style.strip_suffix("em"))
+                {
+                    gpui::px(__rangular_em.trim().parse::<f32>().unwrap_or(0.) * 16.).into()
                 } else {
                     let __rangular_px = __rangular_style
                         .trim_end_matches("px")
@@ -1572,8 +1629,8 @@ fn style_binding_tokens(
                 };
                 __rangular_len
             })
-        },
-        Some(_) => quote! {},
+        }),
+        Some(_) => None,
     }
 }
 
@@ -1791,7 +1848,7 @@ fn lower_for_iter(
             clones.push(quote! { let __rangular_projected = __rangular_projected.clone(); });
         }
         for select in collect_projection_selects(&block.body) {
-            let stored = format_ident!("__rangular_{}", select_param_name(&select));
+            let stored = format_ident!("__rangular_{}", slot_param_name(ctx, &select));
             clones.push(quote! { let #stored = #stored.clone(); });
         }
         quote! { #(#clones)* }
@@ -2214,21 +2271,53 @@ mod tests {
             );
         }
 
-        let unknown = parse(r#"<div [style.color]="c"></div>"#, "unk.html");
-        assert!(unknown.ok(), "{:?}", unknown.diagnostics);
-        let out = emit_gpui(&unknown.template, "unk_view");
+        let color = parse(r#"<div [style.color]="c"></div>"#, "color.html");
+        assert!(color.ok(), "{:?}", color.diagnostics);
+        let out = emit_gpui(&color.template, "color_view");
         assert!(out.ok(), "{:?}", out.issues);
-
-        let bad_unit = parse(r#"<div [style.width.em]="x"></div>"#, "em.html");
-        assert!(bad_unit.ok(), "{:?}", bad_unit.diagnostics);
-        let out = emit_gpui(&bad_unit.template, "em_view");
-        assert!(out.ok(), "{:?}", out.issues);
-        // Unknown unit emits no length builder (Some(_) arm).
+        let compact = out.code.replace(' ', "");
         assert!(
-            !out.code.replace(' ', "").contains(".w("),
-            "unknown unit must not emit width: {}",
+            compact.contains("text_color") && compact.contains("hex_to_gpui_rgb"),
+            "style.color must emit text_color:\n{}",
             out.code
         );
+
+        let em = parse(r#"<div [style.width.em]="x"></div>"#, "em.html");
+        assert!(em.ok(), "{:?}", em.diagnostics);
+        let out = emit_gpui(&em.template, "em_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains(".w(gpui::px(") && compact.contains("*16"),
+            "style.width.em must emit px from em*16:\n{}",
+            out.code
+        );
+
+        let rem = parse(r#"<div [style.height.rem]="y"></div>"#, "rem.html");
+        assert!(rem.ok(), "{:?}", rem.diagnostics);
+        let out = emit_gpui(&rem.template, "rem_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.replace(' ', "").contains(".h(gpui::px("),
+            "style.height.rem must emit px:\n{}",
+            out.code
+        );
+
+        for (label, src) in [
+            ("pt", r#"<div [style.height.pt]="x"></div>"#),
+            ("opacity", r#"<div [style.opacity]="o"></div>"#),
+            ("color_unit", r#"<div [style.color.px]="c"></div>"#),
+        ] {
+            let parsed = parse(src, &format!("{label}.html"));
+            assert!(parsed.ok(), "{label}: {:?}", parsed.diagnostics);
+            let out = emit_gpui(&parsed.template, &format!("{label}_view"));
+            assert!(
+                out.issues.iter().any(|i| i.code == "RANG411"),
+                "{label}: unsupported [style.*] must diagnose RANG411: {:?}",
+                out.issues
+            );
+            assert!(!out.ok(), "{label}: {:?}", out.issues);
+        }
     }
 
     #[test]
@@ -2296,6 +2385,116 @@ mod tests {
                 && compact.contains("slot_page:")
                 && compact.contains("slot_footer:"),
             "positional params stay slot_*:\n{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn slot_select_edge_names_emit_valid_unique_rust() {
+        // Digit stems, keywords, reserved children, and normalized collisions.
+        // syn::parse_file catches invalid idents; demo-gpui `slot_ident_edges`
+        // is the consumer Clippy gate.
+        let cases: &[(&str, &[&str])] = &[
+            (
+                r#"<div><rg-content select="header"></rg-content></div>"#,
+                &["pubheader:F", "slot_header:", "slots.header"],
+            ),
+            (
+                r#"<div><rg-content select="123"></rg-content></div>"#,
+                &["pubs_123:F", "slot_123:", "slots.s_123"],
+            ),
+            (
+                r#"<div><rg-content select="type"></rg-content></div>"#,
+                &["pubtype_:F", "slot_type:", "slots.type_"],
+            ),
+            (
+                r#"<div><rg-content select="children"></rg-content><rg-content></rg-content></div>"#,
+                &[
+                    "pubchildren_:F",
+                    "pubchildren:F",
+                    "slot_children:",
+                    "slots.children_",
+                    "slots.children",
+                ],
+            ),
+            (
+                r#"<div><rg-content select="foo-bar"></rg-content><rg-content select="foo_bar"></rg-content></div>"#,
+                &[
+                    "pubfoo_bar:F",
+                    "pubfoo_bar_2:F",
+                    "slot_foo_bar:",
+                    "slot_foo_bar_2:",
+                    "slots.foo_bar",
+                    "slots.foo_bar_2",
+                ],
+            ),
+        ];
+        for (i, (src, needles)) in cases.iter().enumerate() {
+            let parsed = parse(src, &format!("slot_edge_{i}.html"));
+            assert!(parsed.ok(), "{i}: {:?}", parsed.diagnostics);
+            let out = emit_gpui(&parsed.template, &format!("edge_{i}_view"));
+            assert!(out.ok(), "{i}: {:?}", out.issues);
+            let file = syn::parse_file(&out.code).unwrap_or_else(|e| {
+                panic!("{i}: generated Rust failed to parse ({e}):\n{}", out.code)
+            });
+            assert!(!file.items.is_empty(), "{i}: expected items:\n{}", out.code);
+            let compact = out.code.replace([' ', '\n'], "");
+            for needle in *needles {
+                assert!(
+                    compact.contains(needle),
+                    "{i}: missing `{needle}` in:\n{}",
+                    out.code
+                );
+            }
+            assert!(
+                !compact.contains("pubslot_"),
+                "{i}: Slots must not use shared slot_ field prefix:\n{}",
+                out.code
+            );
+        }
+    }
+
+    #[test]
+    fn slot_param_name_falls_back_when_select_missing_from_map() {
+        let empty = HashMap::new();
+        let ctx = LowerCtx {
+            styles: None,
+            slot_params: &empty,
+        };
+        assert_eq!(slot_param_name(&ctx, "missing"), "slot_named");
+    }
+
+    #[test]
+    fn for_loop_clones_allocated_collision_slot_params() {
+        let src = r#"
+            <div>
+              <rg-content select="foo-bar"></rg-content>
+              <rg-content select="foo_bar"></rg-content>
+              @for (item of items; track item) {
+                <div><rg-content select="foo_bar"></rg-content></div>
+              }
+            </div>
+        "#;
+        let parsed = parse(src, "for_collision.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "for_collision_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace([' ', '\n'], "");
+        assert!(
+            compact.contains("slot_foo_bar:") && compact.contains("slot_foo_bar_2:"),
+            "params must be unique:\n{}",
+            out.code
+        );
+        assert!(
+            compact.contains("__rangular_slot_foo_bar_2=__rangular_slot_foo_bar_2.clone()")
+                || compact
+                    .contains("let__rangular_slot_foo_bar_2=__rangular_slot_foo_bar_2.clone()"),
+            "for-body clones must use allocated second collision name:\n{}",
+            out.code
+        );
+        assert!(
+            compact.contains("__rangular_slot_foo_bar_2("),
+            "projection call site must use allocated name:\n{}",
             out.code
         );
     }
@@ -2720,7 +2919,11 @@ mod tests {
         let mut issues = Vec::new();
         let mut hoist = HoistState::new();
         let templates = HashMap::new();
-        let ctx = LowerCtx { styles: None };
+        let slot_params = HashMap::new();
+        let ctx = LowerCtx {
+            styles: None,
+            slot_params: &slot_params,
+        };
         let scope = Scope::root();
         assert!(
             lower_node(
@@ -2882,11 +3085,13 @@ mod tests {
             self_closing: false,
         };
         let mut hoist2 = HoistState::new();
+        let empty_slots = HashMap::new();
         let styled = apply_has_class_styles(
             quote! { gpui::div() },
             &host_el,
             &LowerCtx {
                 styles: Some(&sheet),
+                slot_params: &empty_slots,
             },
             &scope,
             &mut hoist2,
@@ -2896,7 +3101,10 @@ mod tests {
         let skip = apply_has_class_styles(
             quote! { gpui::div() },
             &host_el,
-            &LowerCtx { styles: None },
+            &LowerCtx {
+                styles: None,
+                slot_params: &empty_slots,
+            },
             &scope,
             &mut hoist2,
             &["host"],
@@ -2911,6 +3119,7 @@ mod tests {
             compile_scss_to_gpui_best_effort("input[type=text] { width: 100%; padding: 4px; }");
         let ctx_pad = LowerCtx {
             styles: Some(&padded),
+            slot_params: &empty_slots,
         };
         let filled = text_input_baseline(
             &quote! { gpui::div() },
@@ -2928,6 +3137,7 @@ mod tests {
             "password",
             &LowerCtx {
                 styles: Some(&unpadded),
+                slot_params: &empty_slots,
             },
             &[],
             false,
