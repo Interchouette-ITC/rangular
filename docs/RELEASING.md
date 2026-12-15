@@ -121,3 +121,14 @@ run creates them:
 Only **publish-update** is required once the crates exist. Bump the version,
 follow the checklist, and create the GitHub Release; the workflow publishes
 all nine packages at the new version.
+
+## Backfill missing desktop assets
+
+If a published Release is missing some Tauri or GPUI demos (for example after
+a partial run), use [`release-desktop.yml`](../.github/workflows/release-desktop.yml):
+**Actions → Release desktop →** set `tag` to the existing `vX.Y.Z`.
+
+The prepare job lists assets already on that Release and builds **only** the
+missing legs (Linux/Windows/macOS Tauri and GPUI names). Existing files are
+not rebuilt. The publish job uploads the new files onto the same Release.
+It does not touch crates.io or Docker.
