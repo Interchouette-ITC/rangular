@@ -239,7 +239,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   desktop-gpui:
-    name: GPUI demo ${{ matrix.platform }}
+    name: GPUI demo ${{ matrix.asset }}
     needs: [validate, ci]
     permissions:
       contents: write
@@ -247,9 +247,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: ubuntu-22.04
-          - platform: windows-latest
-    runs-on: ${{ matrix.platform }}
+          - os: ubuntu-22.04
+            asset: linux-x86_64
+          - os: windows-latest
+            asset: windows-x64.exe
+          - os: macos-latest
+            asset: aarch64-apple-darwin
+          - os: macos-15-intel
+            asset: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -257,7 +263,7 @@ jobs:
           ref: ${{ github.event.release.tag_name }}
 
       - name: Install Linux GPUI link deps
-        if: matrix.platform == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -289,17 +295,20 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           V="${{ needs.validate.outputs.version }}"
-          if [ "${{ matrix.platform }}" = "ubuntu-22.04" ]; then
-            BIN="demo-gpui/target/release/rangular-demo-gpui"
-            test -f "$BIN" || { echo "missing $BIN"; exit 1; }
-            strip "$BIN" || true
-            OUT="release-assets/rangular-demo-gpui-${V}-linux-x86_64"
-            cp "$BIN" "$OUT"
-            chmod +x "$OUT"
-          else
+          ASSET="${{ matrix.asset }}"
+          if [ "$ASSET" = "windows-x64.exe" ]; then
             BIN="demo-gpui/target/release/rangular-demo-gpui.exe"
             test -f "$BIN" || { echo "missing $BIN"; exit 1; }
-            cp "$BIN" "release-assets/rangular-demo-gpui-${V}-windows-x64.exe"
+            cp "$BIN" "release-assets/rangular-demo-gpui-${V}-${ASSET}"
+          else
+            BIN="demo-gpui/target/release/rangular-demo-gpui"
+            test -f "$BIN" || { echo "missing $BIN"; exit 1; }
+            if [ "$ASSET" = "linux-x86_64" ]; then
+              strip "$BIN" || true
+            fi
+            OUT="release-assets/rangular-demo-gpui-${V}-${ASSET}"
+            cp "$BIN" "$OUT"
+            chmod +x "$OUT"
           fi
           ls -la release-assets
 

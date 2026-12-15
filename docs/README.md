@@ -20,8 +20,8 @@ on the server (SSR), or server-rendered and hydrated in the browser.
 **Live:** [https://rangular.interchouette.net](https://rangular.interchouette.net)
 
 Pre-built desktop demos: **[GitHub Releases](https://github.com/Interchouette-ITC/rangular/releases)**
-(Tauri webview: Linux `.deb` / AppImage, Windows NSIS; native GPUI: Linux /
-Windows binaries). macOS not in v1.
+(Tauri webview: Linux `.deb` / AppImage, Windows NSIS; native GPUI: Linux,
+Windows, and macOS arm64/Intel). Tauri macOS not in v1 (signing / notarization).
 
 If you know Angular component files, you will feel at home. If you know Rust,
 you keep ownership of the real logic. **[rangular](https://github.com/Interchouette-ITC/rangular)**
@@ -574,10 +574,10 @@ the same way it runs in Chrome. rangular still speaks DOM / wasm, not egui /
 iced / GTK.
 
 Pre-built Tauri installers (Linux `.deb` / AppImage, Windows NSIS) and native
-GPUI demo binaries ship on
+GPUI demo binaries (Linux, Windows, macOS) ship on
 **[GitHub Releases](https://github.com/Interchouette-ITC/rangular/releases)**.
-macOS is not in v1. For a GPU-native window (no webview), see
-[`GPUI.md`](GPUI.md) and `make demo-gpui`.
+Tauri macOS is not in v1 (signing / notarization). For a GPU-native window (no
+webview), see [`GPUI.md`](GPUI.md) and `make demo-gpui`.
 
 Local Tauri shell (same SPA as the browser demo):
 
