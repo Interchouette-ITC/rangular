@@ -140,8 +140,10 @@ pub fn ensure_rust_ident_stem(stem: &str) -> String {
     if stem.is_empty() {
         return "named".into();
     }
+    // Digit-leading: `n123` (not `s_123`) so several numeric selects do not share
+    // an `s_` prefix that trips clippy::struct_field_names.
     let mut name = if stem.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("s_{stem}")
+        format!("n{stem}")
     } else {
         stem.to_owned()
     };
@@ -176,7 +178,7 @@ pub struct ProjectionSlotNames {
     pub select: String,
     /// Positional view parameter (`slot_header`, …).
     pub param: String,
-    /// `*Slots` struct field (`header`, `type_`, `s_123`, …).
+    /// `*Slots` struct field (`header`, `type_`, `n123`, …).
     pub field: String,
 }
 
@@ -345,7 +347,7 @@ mod slot_ident_tests {
     #[test]
     fn ensure_ident_handles_empty_digits_and_keywords() {
         assert_eq!(ensure_rust_ident_stem(""), "named");
-        assert_eq!(ensure_rust_ident_stem("123"), "s_123");
+        assert_eq!(ensure_rust_ident_stem("123"), "n123");
         assert_eq!(ensure_rust_ident_stem("type"), "type_");
         assert_eq!(ensure_rust_ident_stem("header"), "header");
         assert_eq!(ensure_rust_ident_stem("gen"), "gen_");
@@ -356,7 +358,7 @@ mod slot_ident_tests {
     fn lone_helpers_match_ensure_rules() {
         assert_eq!(select_param_name("123"), "slot_123");
         assert_eq!(select_param_name("type"), "slot_type");
-        assert_eq!(select_struct_field_name("123"), "s_123");
+        assert_eq!(select_struct_field_name("123"), "n123");
         assert_eq!(select_struct_field_name("type"), "type_");
         assert_eq!(select_struct_field_name("___"), "named");
     }
@@ -376,7 +378,7 @@ mod slot_ident_tests {
         );
         assert_eq!(rows[0].field, "header");
         assert_eq!(rows[0].param, "slot_header");
-        assert_eq!(rows[1].field, "s_123");
+        assert_eq!(rows[1].field, "n123");
         assert_eq!(rows[1].param, "slot_123");
         assert_eq!(rows[2].field, "type_");
         assert_eq!(rows[2].param, "slot_type");

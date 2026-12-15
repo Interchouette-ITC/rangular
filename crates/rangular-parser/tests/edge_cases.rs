@@ -175,9 +175,9 @@ fn matches_select_variants_and_outlet() {
         "header"
     );
     assert_eq!(rangular_parser::select_struct_field_name("___"), "named");
-    assert_eq!(rangular_parser::select_struct_field_name("123"), "s_123");
+    assert_eq!(rangular_parser::select_struct_field_name("123"), "n123");
     assert_eq!(rangular_parser::select_struct_field_name("type"), "type_");
-    assert_eq!(rangular_parser::ensure_rust_ident_stem("123"), "s_123");
+    assert_eq!(rangular_parser::ensure_rust_ident_stem("123"), "n123");
     assert_eq!(rangular_parser::ensure_rust_ident_stem("type"), "type_");
 
     let allocated = rangular_parser::allocate_projection_slot_names(
@@ -191,7 +191,7 @@ fn matches_select_variants_and_outlet() {
     );
     assert_eq!(allocated[0].field, "header");
     assert_eq!(allocated[0].param, "slot_header");
-    assert_eq!(allocated[1].field, "s_123");
+    assert_eq!(allocated[1].field, "n123");
     assert_eq!(allocated[1].param, "slot_123");
     assert_eq!(allocated[2].field, "type_");
     assert_eq!(allocated[2].param, "slot_type");

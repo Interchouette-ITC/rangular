@@ -13,11 +13,11 @@ rust-version.workspace = true
 
 [features]
 default = []
-## GPUI helpers such as [`rangular::gpui::once_slot`](crate::gpui::once_slot).
+## GPUI helpers: `once_slot`, `title_tooltip` (required for GPUI AOT `[title]` emit).
 gpui = ["dep:gpui"]
 
 [dependencies]
-gpui = { package = "gpui-kit", version = "0.13", optional = true }
+gpui = { package = "gpui-kit", version = "1", optional = true }
 rangular-aot = { workspace = true }
 rangular-css = { workspace = true }
 rangular-expr = { workspace = true }

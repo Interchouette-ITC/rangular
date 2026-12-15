@@ -9,6 +9,61 @@ use std::sync::Arc;
 use rangular_expr::{Expr, Host, PipeRegistry, Value, eval_with_pipes};
 use rangular_host::{EventPayload, LoopScope, for_implicit_value};
 
+/// Parsed CSS length for GPUI style bindings (`[style.width]`, …).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StyleLength {
+    /// Absolute pixels.
+    Px(f32),
+    /// Fraction for `gpui::relative` (`50%` → `0.5`).
+    Relative(f32),
+}
+
+/// Parse a host style length string.
+///
+/// Accepts bare numbers and `px` / `%` / `em` / `rem` (em/rem use a 16px root).
+/// Returns `None` for empty input or unsupported units (e.g. `35vw`), so callers
+/// can avoid treating unknown units as an intentional zero.
+#[must_use]
+pub fn parse_style_length(raw: &str) -> Option<StyleLength> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(rest) = s.strip_suffix('%') {
+        let n: f32 = rest.trim().parse().ok()?;
+        return Some(StyleLength::Relative(n / 100.));
+    }
+    if let Some(rest) = s.strip_suffix("rem") {
+        let n: f32 = rest.trim().parse().ok()?;
+        return Some(StyleLength::Px(n * 16.));
+    }
+    if let Some(rest) = s.strip_suffix("em") {
+        let n: f32 = rest.trim().parse().ok()?;
+        return Some(StyleLength::Px(n * 16.));
+    }
+    if let Some(rest) = s.strip_suffix("px") {
+        let n: f32 = rest.trim().parse().ok()?;
+        return Some(StyleLength::Px(n));
+    }
+    // Bare number: allow `f32` forms (`+12`, `1e2`) but reject unit suffixes (`35vw`).
+    if let Ok(n) = s.parse::<f32>() {
+        return Some(StyleLength::Px(n));
+    }
+    None
+}
+
+/// Parse a numeric `em` / `rem` count (optional unit suffix) to pixels (16px root).
+#[must_use]
+pub fn parse_style_em_px(raw: &str) -> f32 {
+    let s = raw.trim();
+    let s = s
+        .strip_suffix("rem")
+        .or_else(|| s.strip_suffix("em"))
+        .unwrap_or(s)
+        .trim();
+    s.parse::<f32>().unwrap_or(0.) * 16.
+}
+
 /// Parse `#rgb` / `#rrggbb` into a `gpui::rgb` payload (`0x00RRGGBB`). Falls back to gray.
 #[must_use]
 pub fn hex_to_gpui_rgb(raw: &str) -> u32 {
@@ -399,6 +454,24 @@ mod tests {
     use rangular_expr::{Expr, Literal};
     use rangular_host::{Host, HostError};
     use rangular_parser::banana_write_expr;
+
+    #[test]
+    fn parse_style_length_covers_units_and_rejects_vw() {
+        assert_eq!(parse_style_length("50%"), Some(StyleLength::Relative(0.5)));
+        assert_eq!(parse_style_length("20px"), Some(StyleLength::Px(20.)));
+        assert_eq!(parse_style_length("1.5em"), Some(StyleLength::Px(24.)));
+        assert_eq!(parse_style_length("2rem"), Some(StyleLength::Px(32.)));
+        assert_eq!(parse_style_length("12"), Some(StyleLength::Px(12.)));
+        assert_eq!(parse_style_length("0"), Some(StyleLength::Px(0.)));
+        assert_eq!(parse_style_length("+12"), Some(StyleLength::Px(12.)));
+        assert_eq!(parse_style_length("1e2"), Some(StyleLength::Px(100.)));
+        assert_eq!(parse_style_length("35vw"), None);
+        assert_eq!(parse_style_length(""), None);
+        assert_eq!(parse_style_length("  "), None);
+        assert_eq!(parse_style_em_px("1.5"), 24.);
+        assert_eq!(parse_style_em_px("2rem"), 32.);
+        assert_eq!(parse_style_em_px("1em"), 16.);
+    }
 
     #[derive(Default)]
     struct Probe {
