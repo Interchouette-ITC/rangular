@@ -402,8 +402,8 @@ fn decl_tokens_paint(prop: &str, value: &str) -> Option<TokenStream> {
             let trimmed = value.trim();
             if trimmed == "50%" || trimmed == "9999px" {
                 Some(quote! { .rounded_full() })
-            } else if trimmed.ends_with('%') {
-                // `rounded` takes AbsoluteLength; percentages are not AbsoluteLength.
+            } else if trimmed.ends_with('%') || trimmed.ends_with("vw") || trimmed.ends_with("vh") {
+                // `rounded` takes AbsoluteLength; relative / viewport lengths are not.
                 Some(quote! { .rounded_md() })
             } else {
                 length_method("rounded", value).or_else(|| Some(quote! { .rounded_md() }))
@@ -611,7 +611,9 @@ fn border_shorthand_tokens(value: &str) -> Option<TokenStream> {
         if part == "solid" || part == "dashed" || part == "dotted" || part == "none" {
             continue;
         }
-        color = part.starts_with('#').then_some(part).or(color);
+        color = crate::glue_gpui::parse_style_color(part)
+            .map(|_| part)
+            .or(color);
     }
     match color {
         Some(hex) => {
@@ -638,10 +640,10 @@ fn border_edge_shorthand_tokens(edge_method: &str, value: &str) -> Option<TokenS
     for part in &parts {
         match *part {
             "none" | "solid" | "dashed" | "dotted" => style = Some(part),
-            // Same as full `border:`: GPUI has one border color; apply it.
-            token if token.starts_with('#') => color = Some(token),
+            // Width before color: bare digit strings are also valid short hex colors.
             token if parse_px(token).is_some() || token == "0" => width = Some(token),
-            // Named / other color tokens cannot be mapped: reject (RANG324).
+            // Same as full `border:`: GPUI has one border color; apply it.
+            token if crate::glue_gpui::parse_style_color(token).is_some() => color = Some(token),
             _ => return None,
         }
     }
@@ -684,9 +686,13 @@ fn length_method(method: &str, value: &str) -> Option<TokenStream> {
     if value == "100%" || value == "100vw" || value == "100vh" {
         return Some(quote! { .#ident(gpui::relative(1.0)) });
     }
-    // top: 100% of containing block (palette under anchor).
-    if let Some(num) = value.strip_suffix('%')
+    // `%` / `vw` / `vh` → parent-relative fraction (viewport approx for vw/vh).
+    if let Some(num) = value
+        .strip_suffix('%')
+        .or_else(|| value.strip_suffix("vw"))
+        .or_else(|| value.strip_suffix("vh"))
         && let Ok(pct) = num.trim().parse::<f32>()
+        && pct.is_finite()
     {
         let frac = pct / 100.0;
         return Some(quote! { .#ident(gpui::relative(#frac)) });
@@ -736,7 +742,7 @@ fn box_shorthand_tokens(names: &BoxMethodNames<'_>, value: &str) -> Option<Token
 
 fn color_method(method: &str, value: &str) -> Option<TokenStream> {
     let ident = syn::Ident::new(method, proc_macro2::Span::call_site());
-    let rgb = parse_hex_color(value)?;
+    let rgb = crate::glue_gpui::parse_style_color(value)?;
     // Clippy `unreadable_literal`: 0xHHH_HHHH style (8 hex digits + underscore).
     let hex: TokenStream = format!("0x{:04x}_{:04x}", (rgb >> 16) & 0xffff, rgb & 0xffff)
         .parse()
@@ -747,33 +753,19 @@ fn color_method(method: &str, value: &str) -> Option<TokenStream> {
 fn parse_px(value: &str) -> Option<f32> {
     let value = value.trim();
     if let Some(num) = value.strip_suffix("px") {
-        return num.trim().parse().ok();
+        let n: f32 = num.trim().parse().ok()?;
+        return n.is_finite().then_some(n);
     }
     if let Some(num) = value.strip_suffix("rem") {
         let rem: f32 = num.trim().parse().ok()?;
-        return Some(rem * 16.0);
+        let px = rem * 16.0;
+        return px.is_finite().then_some(px);
     }
     if value.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        return value.parse().ok();
+        let n: f32 = value.parse().ok()?;
+        return n.is_finite().then_some(n);
     }
     None
-}
-
-fn parse_hex_color(value: &str) -> Option<u32> {
-    let value = value.trim();
-    let hex = value.strip_prefix('#')?;
-    match hex.len() {
-        3 => {
-            let mut out = 0u32;
-            for c in hex.chars() {
-                let n = c.to_digit(16)?;
-                out = (out << 8) | (n * 17);
-            }
-            Some(out)
-        }
-        6 => u32::from_str_radix(hex, 16).ok(),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -904,9 +896,19 @@ mod tests {
         assert_eq!(parse_px("12px"), Some(12.0));
         assert_eq!(parse_px("3.5"), Some(3.5));
         assert!(parse_px("em").is_none());
-        assert_eq!(parse_hex_color("#abc"), Some(0x00aa_bbcc));
-        assert_eq!(parse_hex_color("#112233"), Some(0x0011_2233));
-        assert!(parse_hex_color("#12").is_none());
+        assert_eq!(
+            crate::glue_gpui::parse_style_color("#abc"),
+            Some(0x00aa_bbcc)
+        );
+        assert_eq!(
+            crate::glue_gpui::parse_style_color("#112233"),
+            Some(0x0011_2233)
+        );
+        assert!(crate::glue_gpui::parse_style_color("#12").is_none());
+        assert_eq!(
+            crate::glue_gpui::parse_style_color("red"),
+            Some(0x00ff_0000)
+        );
     }
 
     #[test]
@@ -1175,6 +1177,18 @@ mod tests {
         })
         .expect("percent radius");
         assert!(pct.to_string().contains("rounded_md"), "{pct}");
+        for viewport_radius in ["25vw", "10vh"] {
+            let tokens = decl_tokens(&GpuiDecl {
+                property: "border-radius".into(),
+                value: viewport_radius.into(),
+            })
+            .expect("viewport radius")
+            .to_string();
+            assert!(
+                tokens.contains("rounded_md") && !tokens.contains("relative"),
+                "{viewport_radius} radius must not use relative: {tokens}"
+            );
+        }
         assert!(parse_grid_tracks("repeat(70000, 1px)").is_none());
         let mut issues = Vec::new();
         report_unmapped_decls(
@@ -1244,17 +1258,14 @@ mod tests {
     }
 
     #[test]
-    fn border_bottom_keeps_width_when_alpha_hex_unmapped() {
+    fn border_bottom_maps_eight_digit_hex_rgb() {
         let sheet = compile_scss_to_gpui("div { border-bottom: 1px solid #12345678; }");
         assert!(sheet.ok(), "{:?}", sheet.issues);
         let tokens = style_chain_for_reporting(Some(&sheet), "div", &[], false).to_string();
+        assert!(tokens.contains("border_b"), "width must remain:\n{tokens}");
         assert!(
-            tokens.contains("border_b"),
-            "width must remain when alpha hex cannot map:\n{tokens}"
-        );
-        assert!(
-            !tokens.contains("border_color"),
-            "alpha hex must not emit border_color:\n{tokens}"
+            tokens.contains("border_color") && tokens.contains("0x0012_3456"),
+            "8-digit hex must emit RGB (alpha ignored):\n{tokens}"
         );
     }
 
@@ -1413,13 +1424,44 @@ mod tests {
         .expect("none style zeros edge")
         .to_string();
         assert!(none_style.contains("border_b_0"), "{none_style}");
+        let named = decl_tokens(&GpuiDecl {
+            property: "border-bottom".into(),
+            value: "1px solid red".into(),
+        })
+        .expect("named edge colors")
+        .to_string();
         assert!(
-            decl_tokens(&GpuiDecl {
-                property: "border-bottom".into(),
-                value: "1px solid red".into(),
-            })
-            .is_none(),
-            "named edge colors must reject"
+            named.contains("border_color") && named.contains("0x00ff_0000"),
+            "named edge colors must emit: {named}"
         );
+        // Unitless digit width must not be consumed as a bare hex color.
+        let digit_width = decl_tokens(&GpuiDecl {
+            property: "border-bottom".into(),
+            value: "100 solid #f00".into(),
+        })
+        .expect("digit width before color")
+        .to_string();
+        assert!(
+            digit_width.contains("border_b") && digit_width.contains("border_color"),
+            "digit width must remain a width: {digit_width}"
+        );
+        let eight = color_method("bg", "#11223344")
+            .expect("8-digit hex")
+            .to_string()
+            .replace(' ', "");
+        assert!(
+            eight.contains("0x0011_2233") || eight.contains("0x11_2233"),
+            "{eight}"
+        );
+        let named_bg = color_method("bg", "red").expect("named").to_string();
+        assert!(
+            named_bg.contains("ff0000") || named_bg.contains("0x00ff_0000"),
+            "{named_bg}"
+        );
+        assert!(color_method("text_color", "transparent").is_none());
+        let vw = length_method("w", "35vw").expect("vw").to_string();
+        assert!(vw.contains("relative") && vw.contains("0.35"), "{vw}");
+        let vh = length_method("h", "25vh").expect("vh").to_string();
+        assert!(vh.contains("relative") && vh.contains("0.25"), "{vh}");
     }
 }

@@ -212,8 +212,8 @@ platform differences. **Leptos-only** is rejected or N/A on GPUI.
 | `[value]` / `[disabled]` / `[checked]` | DOM | mapped (text/color/checkbox semantics) |
 | `[title]` | DOM | `.tooltip` with host string |
 | `[placeholder]` | DOM | muted child text (with `[value]`: when empty) |
-| `[style.width]` / `[style.height]` (and min/max; `.px` / `.%` / `.em` / `.rem`) | DOM | length → `gpui::px` / `gpui::relative` (`em`/`rem` × 16); bare unknown units skip (not `px(0)`) |
-| `[style.color]` | DOM | `.text_color(gpui::rgb(...))` from host hex string |
+| `[style.width]` / `[style.height]` (and min/max; `.px` / `.%` / `.vw` / `.vh` / `.em` / `.rem`) | DOM | length → `gpui::px` / `gpui::relative` (`em`/`rem` × 16; `%`/`vw`/`vh` as fraction); bare unknown / non-finite skip (not `px(0)`) |
+| `[style.color]` / `[style.background]` / `[style.background-color]` | DOM | `.text_color` / `.bg` via `parse_style_color` (hex + CSS named colors; Angular unit suffixes ignored) |
 | Other `[style.*]` props/units (e.g. `[style.opacity]`, `[style.height.pt]`) | DOM | **`RANG411`** (not applied) |
 | `input type="password"` | DOM | **`RANG411`**; use a native masked control + `once_slot` |
 | `input type="color"` | OS picker | **Partial:** kit `ColorPicker` in demo shell |

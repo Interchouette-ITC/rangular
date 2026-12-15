@@ -1495,17 +1495,19 @@ fn collect_attr_bindings(
             Attr::Attribute { name, expr, .. } if name == "data-swatch" => {
                 let ex = hoist.hoist_expr(expr);
                 out.prop_tokens.extend(quote! {
-                    .bg(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
-                        &host.prop_str_scoped(&#ex, #loop_scope),
-                    )))
+                    .when_some(
+                        rangular::aot::parse_style_color(&host.prop_str_scoped(&#ex, #loop_scope)),
+                        |el, __rangular_rgb| el.bg(gpui::rgb(__rangular_rgb)),
+                    )
                 });
             }
             Attr::Attribute { name, expr, .. } if name == "data-accent" => {
                 let ex = hoist.hoist_expr(expr);
                 out.prop_tokens.extend(quote! {
-                    .text_color(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
-                        &host.prop_str_scoped(&#ex, #loop_scope),
-                    )))
+                    .when_some(
+                        rangular::aot::parse_style_color(&host.prop_str_scoped(&#ex, #loop_scope)),
+                        |el, __rangular_rgb| el.text_color(gpui::rgb(__rangular_rgb)),
+                    )
                 });
             }
             Attr::Static { .. } | Attr::Attribute { .. } | Attr::Ref { .. } => {}
@@ -1537,9 +1539,10 @@ fn prop_binding_tokens(name: &str, expr: &Expr, ctx: &mut PropBindCtx<'_>) -> Op
             let ex = ctx.hoist.hoist_expr(expr);
             let loop_scope = ctx.loop_scope;
             Some(quote! {
-                .bg(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
-                    &host.prop_str_scoped(&#ex, #loop_scope),
-                )))
+                .when_some(
+                    rangular::aot::parse_style_color(&host.prop_str_scoped(&#ex, #loop_scope)),
+                    |el, __rangular_rgb| el.bg(gpui::rgb(__rangular_rgb)),
+                )
             })
         }
         "value" => Some(value_binding_tokens(expr, ctx)),
@@ -1650,9 +1653,10 @@ fn placeholder_binding_tokens(expr: &Expr, ctx: &mut PropBindCtx<'_>) -> TokenSt
 /// Maps supported `[style.*]` bindings. Unsupported property or unit → `None`
 /// so the caller reports **RANG411** (no silent drop).
 ///
-/// Lengths: width/height/min/max with bare, `px`, `%` / `percent`, `em`, `rem`
-/// (`em`/`rem` use the same 16px root as SCSS `parse_px`). Color: `[style.color]`
-/// → `.text_color(gpui::rgb(...))` via hex host strings.
+/// Lengths: width/height/min/max with bare, `px`, `%` / `percent` / `vw` / `vh`,
+/// `em`, `rem` (`em`/`rem` use the same 16px root as SCSS `parse_px`). Color:
+/// `[style.color]` / `[style.background]` / `[style.background-color]` (Angular
+/// unit suffixes such as `.px` are ignored) via `parse_style_color`.
 fn style_binding_tokens(
     name: &str,
     expr: &Expr,
@@ -1664,15 +1668,18 @@ fn style_binding_tokens(
         Some((prop, unit)) if !prop.is_empty() && !unit.is_empty() => (prop, Some(unit)),
         _ => (rest, None),
     };
-    if prop == "color" {
-        if unit.is_some() {
-            return None;
-        }
+    if matches!(prop, "color" | "background" | "background-color") {
+        let method = match prop {
+            "color" => "text_color",
+            _ => "bg",
+        };
+        let method_ident = format_ident!("{method}");
         let ex = hoist.hoist_expr(expr);
         return Some(quote! {
-            .text_color(gpui::rgb(rangular::aot::hex_to_gpui_rgb(
-                &host.prop_str_scoped(&#ex, #loop_scope),
-            )))
+            .when_some(
+                rangular::aot::parse_style_color(&host.prop_str_scoped(&#ex, #loop_scope)),
+                |el, __rangular_rgb| el.#method_ident(gpui::rgb(__rangular_rgb)),
+            )
         });
     }
     let method = match prop {
@@ -1687,12 +1694,16 @@ fn style_binding_tokens(
     let method_ident = format_ident!("{method}");
     let ex = hoist.hoist_expr(expr);
     match unit {
-        Some("%" | "percent") => Some(quote! {
+        Some("%" | "percent" | "vw" | "vh") => Some(quote! {
             .#method_ident(gpui::relative(
                 host.prop_str_scoped(&#ex, #loop_scope)
                     .trim()
                     .trim_end_matches('%')
+                    .trim_end_matches("vw")
+                    .trim_end_matches("vh")
                     .parse::<f32>()
+                    .ok()
+                    .filter(|n| n.is_finite())
                     .unwrap_or(0.)
                     / 100.,
             ))
@@ -1703,6 +1714,8 @@ fn style_binding_tokens(
                     .trim()
                     .trim_end_matches("px")
                     .parse::<f32>()
+                    .ok()
+                    .filter(|n| n.is_finite())
                     .unwrap_or(0.),
             ))
         }),
@@ -1712,7 +1725,6 @@ fn style_binding_tokens(
             )))
         }),
         // Bare binding: shared helper avoids clippy::option_if_let_else.
-        // Unsupported units (e.g. `35vw`) skip the builder (not fake px(0)).
         None => Some(quote! {
             .when_some(
                 rangular::aot::parse_style_length(&host.prop_str_scoped(&#ex, #loop_scope)),
@@ -2400,17 +2412,6 @@ mod tests {
             );
         }
 
-        let color = parse(r#"<div [style.color]="c"></div>"#, "color.html");
-        assert!(color.ok(), "{:?}", color.diagnostics);
-        let out = emit_gpui(&color.template, "color_view");
-        assert!(out.ok(), "{:?}", out.issues);
-        let compact = out.code.replace(' ', "");
-        assert!(
-            compact.contains("text_color") && compact.contains("hex_to_gpui_rgb"),
-            "style.color must emit text_color:\n{}",
-            out.code
-        );
-
         let em = parse(r#"<div [style.width.em]="x"></div>"#, "em.html");
         assert!(em.ok(), "{:?}", em.diagnostics);
         let out = emit_gpui(&em.template, "em_view");
@@ -2434,7 +2435,6 @@ mod tests {
         for (label, src) in [
             ("pt", r#"<div [style.height.pt]="x"></div>"#),
             ("opacity", r#"<div [style.opacity]="o"></div>"#),
-            ("color_unit", r#"<div [style.color.px]="c"></div>"#),
         ] {
             let parsed = parse(src, &format!("{label}.html"));
             assert!(parsed.ok(), "{label}: {:?}", parsed.diagnostics);
@@ -2446,6 +2446,70 @@ mod tests {
             );
             assert!(!out.ok(), "{label}: {:?}", out.issues);
         }
+    }
+
+    #[test]
+    fn style_color_background_and_viewport_bindings_emit() {
+        let color = parse(r#"<div [style.color]="c"></div>"#, "color.html");
+        assert!(color.ok(), "{:?}", color.diagnostics);
+        let out = emit_gpui(&color.template, "color_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("text_color") && compact.contains("parse_style_color"),
+            "style.color must emit text_color:\n{}",
+            out.code
+        );
+
+        let color_px = parse(r#"<div [style.color.px]="c"></div>"#, "color_px.html");
+        assert!(color_px.ok(), "{:?}", color_px.diagnostics);
+        let out = emit_gpui(&color_px.template, "color_px_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("parse_style_color") && out.code.contains("text_color"),
+            "style.color.px must ignore unit and emit color:\n{}",
+            out.code
+        );
+
+        let bg = parse(r#"<div [style.background]="c"></div>"#, "bg.html");
+        assert!(bg.ok(), "{:?}", bg.diagnostics);
+        let out = emit_gpui(&bg.template, "bg_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("parse_style_color") && out.code.replace(' ', "").contains(".bg("),
+            "style.background must emit bg:\n{}",
+            out.code
+        );
+
+        let bgc = parse(r#"<div [style.background-color]="c"></div>"#, "bgc.html");
+        assert!(bgc.ok(), "{:?}", bgc.diagnostics);
+        let out = emit_gpui(&bgc.template, "bgc_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("parse_style_color"),
+            "style.background-color must emit bg:\n{}",
+            out.code
+        );
+
+        let vw = parse(r#"<div [style.width.vw]="w"></div>"#, "vw.html");
+        assert!(vw.ok(), "{:?}", vw.diagnostics);
+        let out = emit_gpui(&vw.template, "vw_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.replace(' ', "").contains(".w(gpui::relative("),
+            "style.width.vw must emit relative:\n{}",
+            out.code
+        );
+
+        let vh = parse(r#"<div [style.height.vh]="h"></div>"#, "vh.html");
+        assert!(vh.ok(), "{:?}", vh.diagnostics);
+        let out = emit_gpui(&vh.template, "vh_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.replace(' ', "").contains(".h(gpui::relative("),
+            "style.height.vh must emit relative:\n{}",
+            out.code
+        );
     }
 
     #[test]
@@ -2958,7 +3022,7 @@ mod tests {
         let out = emit_gpui(&parsed.template, "color_view");
         assert!(out.ok(), "{:?}", out.issues);
         assert!(out.code.contains("openColorPicker"), "{}", out.code);
-        assert!(out.code.contains("hex_to_gpui_rgb"), "{}", out.code);
+        assert!(out.code.contains("parse_style_color"), "{}", out.code);
         assert!(
             !out.code.contains("on_key_down"),
             "color well must not be a text field: {}",
@@ -3058,7 +3122,7 @@ mod tests {
         assert!(swatch.ok(), "{:?}", swatch.diagnostics);
         let out = emit_gpui(&swatch.template, "swatch_view");
         assert!(out.ok(), "{:?}", out.issues);
-        assert!(out.code.contains("hex_to_gpui_rgb"), "{}", out.code);
+        assert!(out.code.contains("parse_style_color"), "{}", out.code);
 
         let src = r#"
             <div class="color-field">

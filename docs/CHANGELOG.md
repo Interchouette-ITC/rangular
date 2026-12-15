@@ -15,8 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expanded GPUI author documentation: [`GPUI.md`](GPUI.md) (full app guide),
   [`GPUI-SCSS.md`](GPUI-SCSS.md) (style catalog), README GPUI quick start.
 - Best-effort `[style.width]` / `[style.height]` (and min/max) bindings,
-  including `%` / `px` / `em` / `rem` units via `parse_style_length` /
-  `parse_style_em_px`; `[style.color]` → text color. Digit-leading slot fields
+  including `%` / `vw` / `vh` / `px` / `em` / `rem` via `parse_style_length` /
+  `parse_style_em_px`; `[style.color]` / `[style.background]` via
+  `parse_style_color` (hex + CSS named colors). Digit-leading slot fields
   use `n123` (no shared `s_` prefix). Views with more than six named slots
   (arity over seven with `host`) emit only `*_view_slots`.
 - `[title]` → GPUI `.tooltip`; `[placeholder]` → muted placeholder text.
@@ -52,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unsupported GPUI `[style.*]` properties and units (e.g. `[style.opacity]`,
   `[style.height.pt]`) report **RANG411** instead of compiling with a silent
   no-op.
+- GPUI `[style.width.vw]` / `[style.height.vh]`, `[style.background]` /
+  `[style.background-color]`, and `[style.color.px]` (unit ignored) emit
+  builders. `parse_style_color` maps CSS named colors and 8-digit hex (no gray
+  stand-in). `parse_style_length` accepts `vw`/`vh` and rejects non-finite
+  values.
 
 ## [1.1.0] - 2026-11-17
 

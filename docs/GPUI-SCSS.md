@@ -79,7 +79,7 @@ From [`gpui_style_emit.rs`](../crates/rangular-aot/src/gpui_style_emit.rs).
 | `align-items`, `justify-content` | flex alignment |
 | `gap` | one value → `.gap`; two values → `.gap_y` / `.gap_x` (row then column) |
 | `row-gap` / `column-gap` | `.gap_y` / `.gap_x` |
-| `border-top` / `border-right` / `border-bottom` / `border-left` | width builders; `#hex` also sets `.border_color` (GPUI has one border color) |
+| `border-top` / `border-right` / `border-bottom` / `border-left` | width builders; `#hex` / named CSS colors also set `.border_color` (GPUI has one border color) |
 | `width`, `height`, `min-*`, `max-*` | lengths, `%` where supported |
 
 Edge shorthands such as `border-bottom: 1px solid #hex` emit width and
@@ -102,10 +102,10 @@ Shorthand `padding: 0.5rem 1rem` and `margin` two- to four-value forms are split
 
 | CSS property | GPUI |
 | --- | --- |
-| `background`, `background-color` | `.bg(rgb(...))` |
-| `color` | `.text_color` |
+| `background`, `background-color` | `.bg(rgb(...))` from `#hex` / CSS named colors |
+| `color` | `.text_color` from `#hex` / CSS named colors |
 | `opacity` | `.opacity` |
-| `border`, `border-width`, `border-color` | `.border_*`; edge shorthands with `#hex` also set `.border_color` |
+| `border`, `border-width`, `border-color` | `.border_*`; edge shorthands with `#hex` / named colors also set `.border_color` |
 | `border-radius` | `.rounded` / `.rounded_full` |
 | `font-size` | `.text_size(px)` or `.text_base` |
 | `font-weight` | `FontWeight::*` |

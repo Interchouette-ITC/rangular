@@ -18,71 +18,279 @@ pub enum StyleLength {
     Relative(f32),
 }
 
+fn finite_style_f32(n: f32) -> Option<f32> {
+    n.is_finite().then_some(n)
+}
+
+fn parse_relative_length(rest: &str) -> Option<StyleLength> {
+    let n = finite_style_f32(rest.trim().parse().ok()?)?;
+    Some(StyleLength::Relative(n / 100.))
+}
+
+fn parse_px_scaled(rest: &str, scale: f32) -> Option<StyleLength> {
+    let n = finite_style_f32(rest.trim().parse().ok()?)?;
+    let px = finite_style_f32(n * scale)?;
+    Some(StyleLength::Px(px))
+}
+
 /// Parse a host style length string.
 ///
-/// Accepts bare numbers and `px` / `%` / `em` / `rem` (em/rem use a 16px root).
-/// Returns `None` for empty input or unsupported units (e.g. `35vw`), so callers
-/// can avoid treating unknown units as an intentional zero.
+/// Accepts bare numbers and `px` / `%` / `vw` / `vh` / `em` / `rem` (em/rem use a
+/// 16px root; `%` / `vw` / `vh` become [`StyleLength::Relative`]). Returns `None`
+/// for empty input, non-finite numbers, or unsupported units.
 #[must_use]
 pub fn parse_style_length(raw: &str) -> Option<StyleLength> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
     }
-    if let Some(rest) = s.strip_suffix('%') {
-        let n: f32 = rest.trim().parse().ok()?;
-        return Some(StyleLength::Relative(n / 100.));
+    if let Some(rest) = s
+        .strip_suffix('%')
+        .or_else(|| s.strip_suffix("vw"))
+        .or_else(|| s.strip_suffix("vh"))
+    {
+        return parse_relative_length(rest);
     }
     if let Some(rest) = s.strip_suffix("rem") {
-        let n: f32 = rest.trim().parse().ok()?;
-        return Some(StyleLength::Px(n * 16.));
+        return parse_px_scaled(rest, 16.);
     }
     if let Some(rest) = s.strip_suffix("em") {
-        let n: f32 = rest.trim().parse().ok()?;
-        return Some(StyleLength::Px(n * 16.));
+        return parse_px_scaled(rest, 16.);
     }
     if let Some(rest) = s.strip_suffix("px") {
-        let n: f32 = rest.trim().parse().ok()?;
-        return Some(StyleLength::Px(n));
+        return parse_px_scaled(rest, 1.);
     }
-    // Bare number: allow `f32` forms (`+12`, `1e2`) but reject unit suffixes (`35vw`).
-    if let Ok(n) = s.parse::<f32>() {
-        return Some(StyleLength::Px(n));
-    }
-    None
+    // Bare number: allow `f32` forms (`+12`, `1e2`) but reject unknown unit suffixes.
+    parse_px_scaled(s, 1.)
 }
 
 /// Parse a numeric `em` / `rem` count (optional unit suffix) to pixels (16px root).
+///
+/// Non-finite input yields `0`.
 #[must_use]
 pub fn parse_style_em_px(raw: &str) -> f32 {
-    let s = raw.trim();
-    let s = s
+    let trimmed = raw.trim();
+    let number = trimmed
         .strip_suffix("rem")
-        .or_else(|| s.strip_suffix("em"))
-        .unwrap_or(s)
-        .trim();
-    s.parse::<f32>().unwrap_or(0.) * 16.
+        .or_else(|| trimmed.strip_suffix("em"))
+        .unwrap_or(trimmed);
+    let number = number.trim();
+    finite_style_f32(number.parse().unwrap_or(0.))
+        .and_then(|n| finite_style_f32(n * 16.))
+        .unwrap_or(0.)
 }
 
-/// Parse `#rgb` / `#rrggbb` into a `gpui::rgb` payload (`0x00RRGGBB`). Falls back to gray.
+/// Parse a CSS color into a `gpui::rgb` payload (`0x00RRGGBB`).
+///
+/// Accepts `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa` (with or without `#`; alpha
+/// digits are ignored), and CSS Level 3 named colors (case-insensitive).
+/// Returns `None` for empty, `transparent`, or unrecognized input (no gray stand-in).
+#[must_use]
+pub fn parse_style_color(raw: &str) -> Option<u32> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.eq_ignore_ascii_case("transparent") {
+        return None;
+    }
+    if let Some(rgb) = parse_hex_rgb_digits(s) {
+        return Some(rgb);
+    }
+    css_named_color(s)
+}
+
+/// Parse hex / named CSS colors; unrecognized input yields `0` (not gray).
 #[must_use]
 pub fn hex_to_gpui_rgb(raw: &str) -> u32 {
-    let hex = raw.trim().trim_start_matches('#');
+    parse_style_color(raw).unwrap_or(0)
+}
+
+fn hex_nibble_byte(c: char) -> u32 {
+    // Caller already verified ASCII hex digits.
+    c.to_digit(16).unwrap_or(0) * 17
+}
+
+fn expand_short_hex(hex: &str, rgb_chars: usize) -> u32 {
+    let mut out = 0u32;
+    for c in hex.chars().take(rgb_chars) {
+        out = (out << 8) | hex_nibble_byte(c);
+    }
+    out
+}
+
+fn parse_hex_rgb_digits(raw: &str) -> Option<u32> {
+    let hex = raw.strip_prefix('#').unwrap_or(raw);
+    if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
     let rgb = match hex.len() {
-        3 => {
-            let mut out = 0u32;
-            for c in hex.chars() {
-                let Some(n) = c.to_digit(16) else {
-                    return 0x0044_4444;
-                };
-                out = (out << 8) | (n * 17);
-            }
-            out
-        }
-        6 => u32::from_str_radix(hex, 16).unwrap_or(0x0044_4444),
-        _ => 0x0044_4444,
+        3 | 4 => expand_short_hex(hex, 3), // #rgb / #rgba (alpha nibble ignored)
+        6 => u32::from_str_radix(hex, 16).unwrap_or(0),
+        8 => u32::from_str_radix(&hex[..6], 16).unwrap_or(0),
+        _ => return None,
     };
-    rgb & 0x00ff_ffff
+    Some(rgb & 0x00ff_ffff)
+}
+
+/// CSS Color Module Level 3 named colors (`0x00RRGGBB`), sorted for binary search.
+const CSS_NAMED_COLORS: &[(&str, u32)] = &[
+    ("aliceblue", 0x00f0_f8ff),
+    ("antiquewhite", 0x00fa_ebd7),
+    ("aqua", 0x0000_ffff),
+    ("aquamarine", 0x007f_ffd4),
+    ("azure", 0x00f0_ffff),
+    ("beige", 0x00f5_f5dc),
+    ("bisque", 0x00ff_e4c4),
+    ("black", 0x0000_0000),
+    ("blanchedalmond", 0x00ff_ebcd),
+    ("blue", 0x0000_00ff),
+    ("blueviolet", 0x008a_2be2),
+    ("brown", 0x00a5_2a2a),
+    ("burlywood", 0x00de_b887),
+    ("cadetblue", 0x005f_9ea0),
+    ("chartreuse", 0x007f_ff00),
+    ("chocolate", 0x00d2_691e),
+    ("coral", 0x00ff_7f50),
+    ("cornflowerblue", 0x0064_95ed),
+    ("cornsilk", 0x00ff_f8dc),
+    ("crimson", 0x00dc_143c),
+    ("cyan", 0x0000_ffff),
+    ("darkblue", 0x0000_008b),
+    ("darkcyan", 0x0000_8b8b),
+    ("darkgoldenrod", 0x00b8_860b),
+    ("darkgray", 0x00a9_a9a9),
+    ("darkgreen", 0x0000_6400),
+    ("darkgrey", 0x00a9_a9a9),
+    ("darkkhaki", 0x00bd_b76b),
+    ("darkmagenta", 0x008b_008b),
+    ("darkolivegreen", 0x0055_6b2f),
+    ("darkorange", 0x00ff_8c00),
+    ("darkorchid", 0x0099_32cc),
+    ("darkred", 0x008b_0000),
+    ("darksalmon", 0x00e9_967a),
+    ("darkseagreen", 0x008f_bc8f),
+    ("darkslateblue", 0x0048_3d8b),
+    ("darkslategray", 0x002f_4f4f),
+    ("darkslategrey", 0x002f_4f4f),
+    ("darkturquoise", 0x0000_ced1),
+    ("darkviolet", 0x0094_00d3),
+    ("deeppink", 0x00ff_1493),
+    ("deepskyblue", 0x0000_bfff),
+    ("dimgray", 0x0069_6969),
+    ("dimgrey", 0x0069_6969),
+    ("dodgerblue", 0x001e_90ff),
+    ("firebrick", 0x00b2_2222),
+    ("floralwhite", 0x00ff_faf0),
+    ("forestgreen", 0x0022_8b22),
+    ("fuchsia", 0x00ff_00ff),
+    ("gainsboro", 0x00dc_dcdc),
+    ("ghostwhite", 0x00f8_f8ff),
+    ("gold", 0x00ff_d700),
+    ("goldenrod", 0x00da_a520),
+    ("gray", 0x0080_8080),
+    ("green", 0x0000_8000),
+    ("greenyellow", 0x00ad_ff2f),
+    ("grey", 0x0080_8080),
+    ("honeydew", 0x00f0_fff0),
+    ("hotpink", 0x00ff_69b4),
+    ("indianred", 0x00cd_5c5c),
+    ("indigo", 0x004b_0082),
+    ("ivory", 0x00ff_fff0),
+    ("khaki", 0x00f0_e68c),
+    ("lavender", 0x00e6_e6fa),
+    ("lavenderblush", 0x00ff_f0f5),
+    ("lawngreen", 0x007c_fc00),
+    ("lemonchiffon", 0x00ff_facd),
+    ("lightblue", 0x00ad_d8e6),
+    ("lightcoral", 0x00f0_8080),
+    ("lightcyan", 0x00e0_ffff),
+    ("lightgoldenrodyellow", 0x00fa_fad2),
+    ("lightgray", 0x00d3_d3d3),
+    ("lightgreen", 0x0090_ee90),
+    ("lightgrey", 0x00d3_d3d3),
+    ("lightpink", 0x00ff_b6c1),
+    ("lightsalmon", 0x00ff_a07a),
+    ("lightseagreen", 0x0020_b2aa),
+    ("lightskyblue", 0x0087_cefa),
+    ("lightslategray", 0x0077_8899),
+    ("lightslategrey", 0x0077_8899),
+    ("lightsteelblue", 0x00b0_c4de),
+    ("lightyellow", 0x00ff_ffe0),
+    ("lime", 0x0000_ff00),
+    ("limegreen", 0x0032_cd32),
+    ("linen", 0x00fa_f0e6),
+    ("magenta", 0x00ff_00ff),
+    ("maroon", 0x0080_0000),
+    ("mediumaquamarine", 0x0066_cdaa),
+    ("mediumblue", 0x0000_00cd),
+    ("mediumorchid", 0x00ba_55d3),
+    ("mediumpurple", 0x0093_70db),
+    ("mediumseagreen", 0x003c_b371),
+    ("mediumslateblue", 0x007b_68ee),
+    ("mediumspringgreen", 0x0000_fa9a),
+    ("mediumturquoise", 0x0048_d1cc),
+    ("mediumvioletred", 0x00c7_1585),
+    ("midnightblue", 0x0019_1970),
+    ("mintcream", 0x00f5_fffa),
+    ("mistyrose", 0x00ff_e4e1),
+    ("moccasin", 0x00ff_e4b5),
+    ("navajowhite", 0x00ff_dead),
+    ("navy", 0x0000_0080),
+    ("oldlace", 0x00fd_f5e6),
+    ("olive", 0x0080_8000),
+    ("olivedrab", 0x006b_8e23),
+    ("orange", 0x00ff_a500),
+    ("orangered", 0x00ff_4500),
+    ("orchid", 0x00da_70d6),
+    ("palegoldenrod", 0x00ee_e8aa),
+    ("palegreen", 0x0098_fb98),
+    ("paleturquoise", 0x00af_eeee),
+    ("palevioletred", 0x00db_7093),
+    ("papayawhip", 0x00ff_efd5),
+    ("peachpuff", 0x00ff_dab9),
+    ("peru", 0x00cd_853f),
+    ("pink", 0x00ff_c0cb),
+    ("plum", 0x00dd_a0dd),
+    ("powderblue", 0x00b0_e0e6),
+    ("purple", 0x0080_0080),
+    ("rebeccapurple", 0x0066_3399),
+    ("red", 0x00ff_0000),
+    ("rosybrown", 0x00bc_8f8f),
+    ("royalblue", 0x0041_69e1),
+    ("saddlebrown", 0x008b_4513),
+    ("salmon", 0x00fa_8072),
+    ("sandybrown", 0x00f4_a460),
+    ("seagreen", 0x002e_8b57),
+    ("seashell", 0x00ff_f5ee),
+    ("sienna", 0x00a0_522d),
+    ("silver", 0x00c0_c0c0),
+    ("skyblue", 0x0087_ceeb),
+    ("slateblue", 0x006a_5acd),
+    ("slategray", 0x0070_8090),
+    ("slategrey", 0x0070_8090),
+    ("snow", 0x00ff_fafa),
+    ("springgreen", 0x0000_ff7f),
+    ("steelblue", 0x0046_82b4),
+    ("tan", 0x00d2_b48c),
+    ("teal", 0x0000_8080),
+    ("thistle", 0x00d8_bfd8),
+    ("tomato", 0x00ff_6347),
+    ("turquoise", 0x0040_e0d0),
+    ("violet", 0x00ee_82ee),
+    ("wheat", 0x00f5_deb3),
+    ("white", 0x00ff_ffff),
+    ("whitesmoke", 0x00f5_f5f5),
+    ("yellow", 0x00ff_ff00),
+    ("yellowgreen", 0x009a_cd32),
+];
+
+fn css_named_color(name: &str) -> Option<u32> {
+    let lower = name.to_ascii_lowercase();
+    CSS_NAMED_COLORS
+        .binary_search_by_key(&lower.as_str(), |&(n, _)| n)
+        .ok()
+        .map(|i| CSS_NAMED_COLORS[i].1)
 }
 
 /// Host handle for AOT-generated GPUI views.
@@ -456,8 +664,16 @@ mod tests {
     use rangular_parser::banana_write_expr;
 
     #[test]
-    fn parse_style_length_covers_units_and_rejects_vw() {
+    fn parse_style_length_covers_units_and_rejects_non_finite() {
         assert_eq!(parse_style_length("50%"), Some(StyleLength::Relative(0.5)));
+        assert_eq!(
+            parse_style_length("35vw"),
+            Some(StyleLength::Relative(0.35))
+        );
+        assert_eq!(
+            parse_style_length("25vh"),
+            Some(StyleLength::Relative(0.25))
+        );
         assert_eq!(parse_style_length("20px"), Some(StyleLength::Px(20.)));
         assert_eq!(parse_style_length("1.5em"), Some(StyleLength::Px(24.)));
         assert_eq!(parse_style_length("2rem"), Some(StyleLength::Px(32.)));
@@ -465,12 +681,72 @@ mod tests {
         assert_eq!(parse_style_length("0"), Some(StyleLength::Px(0.)));
         assert_eq!(parse_style_length("+12"), Some(StyleLength::Px(12.)));
         assert_eq!(parse_style_length("1e2"), Some(StyleLength::Px(100.)));
-        assert_eq!(parse_style_length("35vw"), None);
+        assert_eq!(parse_style_length("35pt"), None);
         assert_eq!(parse_style_length(""), None);
         assert_eq!(parse_style_length("  "), None);
+        assert_eq!(parse_style_length("NaN"), None);
+        assert_eq!(parse_style_length("inf"), None);
+        assert_eq!(parse_style_length("1e60px"), None);
+        assert_eq!(parse_style_length("NaN%"), None);
+        assert_eq!(parse_style_length("x%"), None);
+        assert_eq!(parse_style_length("%"), None);
+        assert_eq!(parse_style_length("infvw"), None);
+        assert_eq!(parse_style_length("abcvw"), None);
+        assert_eq!(parse_style_length("infvh"), None);
+        assert_eq!(parse_style_length("NaNrem"), None);
+        assert_eq!(parse_style_length("infem"), None);
+        assert_eq!(parse_style_length("badpx"), None);
+        // Finite mantissa, infinite after ×16 root scaling.
+        assert_eq!(parse_style_length("3e37rem"), None);
+        assert_eq!(parse_style_length("3e37em"), None);
         assert_eq!(parse_style_em_px("1.5"), 24.);
         assert_eq!(parse_style_em_px("2rem"), 32.);
         assert_eq!(parse_style_em_px("1em"), 16.);
+        assert_eq!(parse_style_em_px("NaN"), 0.);
+        assert_eq!(parse_style_em_px("inf"), 0.);
+        assert_eq!(parse_style_em_px("3e37"), 0.);
+        assert_eq!(parse_style_em_px("3e37rem"), 0.);
+        assert_eq!(parse_style_em_px("rem"), 0.);
+        assert_eq!(parse_style_em_px("em"), 0.);
+        assert_eq!(parse_style_em_px(""), 0.);
+        assert_eq!(parse_style_em_px("  1.5em  "), 24.);
+        assert_eq!(parse_style_em_px("  2  "), 32.);
+        assert_eq!(finite_style_f32(1.0), Some(1.0));
+        assert_eq!(finite_style_f32(f32::NAN), None);
+        assert_eq!(finite_style_f32(f32::INFINITY), None);
+        assert_eq!(hex_nibble_byte('a'), 170);
+        assert_eq!(hex_nibble_byte('g'), 0);
+    }
+
+    #[test]
+    fn parse_style_color_hex_named_and_rejects_garbage() {
+        assert_eq!(parse_style_color("#abc"), Some(0x00aa_bbcc));
+        assert_eq!(parse_style_color("#abcd"), Some(0x00aa_bbcc));
+        assert_eq!(parse_style_color("112233"), Some(0x0011_2233));
+        assert_eq!(parse_style_color("#11223344"), Some(0x0011_2233));
+        assert_eq!(parse_style_color("11223344"), Some(0x0011_2233));
+        assert_eq!(parse_style_color("red"), Some(0x00ff_0000));
+        assert_eq!(parse_style_color("RED"), Some(0x00ff_0000));
+        assert_eq!(parse_style_color("gray"), Some(0x0080_8080));
+        assert_eq!(parse_style_color("rebeccapurple"), Some(0x0066_3399));
+        assert_eq!(parse_style_color("transparent"), None);
+        assert_eq!(parse_style_color(""), None);
+        assert_eq!(parse_style_color("#ggg"), None);
+        assert_eq!(parse_style_color("#zzzzzz"), None);
+        assert_eq!(parse_style_color("not-a-color"), None);
+        assert_eq!(parse_style_color("#12"), None);
+        assert_eq!(parse_style_color("#"), None);
+        assert_eq!(hex_to_gpui_rgb("red"), 0x00ff_0000);
+        assert_eq!(hex_to_gpui_rgb("nope"), 0);
+        for &(name, rgb) in CSS_NAMED_COLORS {
+            assert_eq!(parse_style_color(name), Some(rgb), "{name}");
+        }
+        for i in 1..CSS_NAMED_COLORS.len() {
+            assert!(
+                CSS_NAMED_COLORS[i - 1].0 < CSS_NAMED_COLORS[i].0,
+                "named color table must stay sorted"
+            );
+        }
     }
 
     #[derive(Default)]
@@ -520,10 +796,10 @@ mod tests {
     fn hex_rgb_replace_and_img_lifecycle() {
         assert_eq!(hex_to_gpui_rgb("#abc"), 0x00aa_bbcc);
         assert_eq!(hex_to_gpui_rgb("112233"), 0x0011_2233);
-        assert_eq!(hex_to_gpui_rgb("#ggg"), 0x0044_4444);
-        assert_eq!(hex_to_gpui_rgb("#zzzzzz"), 0x0044_4444);
-        assert_eq!(hex_to_gpui_rgb("not-hex"), 0x0044_4444);
-        assert_eq!(hex_to_gpui_rgb("#12"), 0x0044_4444);
+        assert_eq!(hex_to_gpui_rgb("#ggg"), 0);
+        assert_eq!(hex_to_gpui_rgb("#zzzzzz"), 0);
+        assert_eq!(hex_to_gpui_rgb("not-hex"), 0);
+        assert_eq!(hex_to_gpui_rgb("#12"), 0);
         assert!(!img_src_resolves(""));
         assert!(img_src_resolves("https://example.test/x.png"));
         assert!(img_src_resolves("http://example.test/x.png"));
