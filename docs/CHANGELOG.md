@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expanded GPUI author documentation: [`GPUI.md`](GPUI.md) (full app guide),
   [`GPUI-SCSS.md`](GPUI-SCSS.md) (style catalog), README GPUI quick start.
 - Best-effort `[style.width]` / `[style.height]` (and min/max) bindings,
-  including `%` / `px` units.
+  including `%` / `px` / `em` / `rem` units; `[style.color]` → text color.
 - Projection factories pass `(item, index, track_key)`; named selects also
   generate a `*Slots` struct and `*_view_slots` entry.
 - Optional `gpui` feature: `rangular::gpui::once_slot` for single-use native
@@ -40,6 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as `[foo.bar]` before `[style.*]` support).
 - Retry crates.io rate limits at the reported reset time during publication,
   with bounded attempts and waiting time.
+- Projection slot field/param names are allocated as valid unique Rust
+  identifiers (digit-leading selects, keywords, reserved `children`, and
+  normalized collisions such as `foo-bar` / `foo_bar`).
+- Unsupported GPUI `[style.*]` properties and units (e.g. `[style.opacity]`,
+  `[style.height.pt]`) report **RANG411** instead of compiling with a silent
+  no-op.
 
 ## [1.1.0] - 2026-11-17
 

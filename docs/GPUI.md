@@ -210,7 +210,9 @@ platform differences. **Leptos-only** is rejected or N/A on GPUI.
 | `(load)` / `(error)` / `(focus)` | DOM | parsed; wire is minimal or host-driven |
 | Other `(event)` names on elements | DOM | **compile error** `RANG411` |
 | `[value]` / `[disabled]` / `[checked]` | DOM | mapped (text/color/checkbox semantics) |
-| `[style.width]` / `[style.height]` (optional `.px` / `.%`) | DOM | length → `gpui::px` / `gpui::relative` |
+| `[style.width]` / `[style.height]` (and min/max; `.px` / `.%` / `.em` / `.rem`) | DOM | length → `gpui::px` / `gpui::relative` (`em`/`rem` × 16) |
+| `[style.color]` | DOM | `.text_color(gpui::rgb(...))` from host hex string |
+| Other `[style.*]` props/units (e.g. `[style.opacity]`, `[style.height.pt]`) | DOM | **`RANG411`** (not applied) |
 | `input type="password"` | DOM | **`RANG411`**; use a native masked control + `once_slot` |
 | `input type="color"` | OS picker | **Partial:** kit `ColorPicker` in demo shell |
 | `[src]` on `img` | DOM | `gpui::img` + asset path |
@@ -231,7 +233,7 @@ working build.
 | Code | Meaning | What you do |
 | --- | --- | --- |
 | **RANG410** | GPUI backend used with **head/document** compile mode | Use Leptos for `<head>` / SSR document templates. Normal GPUI apps never hit this. |
-| **RANG411** | Unsupported GPUI event/control/property (e.g. `(keyup)`, `[title]`, `input type="password"`) | Use a supported binding, or a native control via `rangular::gpui::once_slot` (feature `gpui`). |
+| **RANG411** | Unsupported GPUI event/control/property/style (e.g. `(keyup)`, `[title]`, `[style.opacity]`, `input type="password"`) | Use a supported binding, or a native control via `rangular::gpui::once_slot` (feature `gpui`). |
 | **RANG324** | Strict SCSS: property/pseudo accepted in IR but not emitted (e.g. `overflow-y`, `:hover`) | Drop the rule, switch to best-effort sheets, or extend emit. |
 | **RANG402** | `*ngTemplateOutlet` references `ng-template` **#name** that does not exist | Fix the template ref (typo or missing `<ng-template #name>`). |
 | **RANG301+** | SCSS/CSS parse or unsupported selector/property | See [`GPUI-SCSS.md`](GPUI-SCSS.md); use `compile_scss_to_gpui_best_effort` for demo-grade sheets. |
@@ -263,6 +265,13 @@ Templates with named selects also generate a `*Slots` struct and a
 Struct fields use the select stem **without** the `slot_` prefix (`header`,
 `page`, `footer`, plus `children` when a default projection exists). The slots
 entry forwards `slots.header` into positional `slot_header`.
+
+Field and parameter names are allocated across the whole projection list so
+they stay valid, unique Rust identifiers: digit-leading selects become `s_*`,
+keywords gain a trailing `_` (`type` → `type_`), a named `select="children"`
+becomes `children_` when a default slot already owns `children`, and
+normalized collisions (`foo-bar` / `foo_bar`) get `_2`, `_3`, … suffixes on
+both the struct field and the matching `slot_*` parameter.
 
 Prefer `*_view_slots(host, Slots { … })` when every slot can share one factory
 type (same `F`). Distinct closure types still use the positional multi-arg view.

@@ -14,6 +14,9 @@ mod shell_styles;
 mod showcase;
 mod theme;
 
+#[cfg(test)]
+mod slot_ident_edges;
+
 #[cfg(target_os = "linux")]
 mod window_x11;
 

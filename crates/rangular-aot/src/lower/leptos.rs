@@ -6,8 +6,8 @@ use proc_macro2::{Literal, Punct, Spacing, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use rangular_expr::Expr;
 use rangular_parser::{
-    Attr, Element, ForBlock, IfBlock, Node, Projection, Template, collect_ng_templates,
-    collect_projection_selects, has_default_projection, select_param_name, template_outlet_ref,
+    Attr, Element, ForBlock, IfBlock, Node, Projection, Template, allocate_projection_slot_names,
+    collect_ng_templates, collect_projection_selects, has_default_projection, template_outlet_ref,
 };
 
 use crate::error::{AotIssue, EmitResult, EmitTokens};
@@ -115,6 +115,8 @@ struct HoistState {
     head_mode: bool,
     head_adapter: Option<HeadComponentPaths>,
     seen_head_keys: Rc<RefCell<HashSet<String>>>,
+    /// Named select → positional param (`slot_*`), allocated for the whole view.
+    slot_params: Rc<HashMap<String, String>>,
 }
 
 impl HoistState {
@@ -125,7 +127,14 @@ impl HoistState {
             head_mode,
             head_adapter,
             seen_head_keys: Rc::new(RefCell::new(HashSet::new())),
+            slot_params: Rc::new(HashMap::new()),
         }
+    }
+
+    fn slot_param<'a>(&'a self, select: &str) -> &'a str {
+        self.slot_params
+            .get(select)
+            .map_or("slot_named", String::as_str)
     }
 
     fn prelude(&self) -> TokenStream {
@@ -219,8 +228,16 @@ pub fn emit_rust_tokens_with_head_mode(
     }
     let templates: HashMap<String, Vec<Node>> =
         collect_ng_templates(&template.nodes).into_iter().collect();
+    let selects = collect_projection_selects(&template.nodes);
+    let has_default = has_default_projection(&template.nodes);
+    let slot_names = allocate_projection_slot_names(&selects, has_default);
+    let slot_params: HashMap<String, String> = slot_names
+        .iter()
+        .map(|s| (s.select.clone(), s.param.clone()))
+        .collect();
     let scope = Scope::root();
     let mut hoist = HoistState::new(head_mode, head_adapter);
+    hoist.slot_params = Rc::new(slot_params);
     let Some(body) = lower_nodes(&template.nodes, &mut issues, &scope, &templates, &mut hoist)
     else {
         return EmitTokens {
@@ -230,9 +247,7 @@ pub fn emit_rust_tokens_with_head_mode(
     };
     let prelude = hoist.prelude();
     let ident = format_ident!("{fn_name}");
-    let selects = collect_projection_selects(&template.nodes);
-    let has_default = has_default_projection(&template.nodes);
-    let tokens = if selects.is_empty() && has_projection(&template.nodes) {
+    let tokens = if slot_names.is_empty() && has_projection(&template.nodes) {
         quote! {
             pub fn #ident<H: rangular::host::Host + 'static>(
                 host: rangular::aot::HostCell<H>,
@@ -243,10 +258,10 @@ pub fn emit_rust_tokens_with_head_mode(
                 view! { #body }
             }
         }
-    } else if !selects.is_empty() {
+    } else if !slot_names.is_empty() {
         let mut params = Vec::new();
-        for select in &selects {
-            let pname = format_ident!("{}", select_param_name(select));
+        for slot in &slot_names {
+            let pname = format_ident!("{}", slot.param);
             params.push(quote! { #pname: Children });
         }
         if has_default {
@@ -363,7 +378,7 @@ fn lower_node(
         Node::Projection(Projection { select, .. }) => select.as_ref().map_or_else(
             || Some(quote! { {children()} }),
             |sel| {
-                let pname = format_ident!("{}", select_param_name(sel));
+                let pname = format_ident!("{}", hoist.slot_param(sel));
                 Some(quote! { {#pname()} })
             },
         ),
@@ -1120,6 +1135,7 @@ fn lower_for(
     let scope = Scope::with_loop_item(item_name);
     let mut body_hoist = HoistState::new(hoist.head_mode, hoist.head_adapter.clone());
     body_hoist.seen_head_keys = Rc::clone(&hoist.seen_head_keys);
+    body_hoist.slot_params = Rc::clone(&hoist.slot_params);
     let body = lower_nodes(&block.body, issues, &scope, templates, &mut body_hoist)?;
     let body_prelude = body_hoist.prelude();
     let each = hoist.hoist_closure(&quote! {
@@ -1328,6 +1344,50 @@ mod coverage_arms {
         assert!(out.ok(), "{:?}", out.issues);
         assert!(out.code.contains("coverage_view"), "{}", out.code);
         assert!(out.code.contains("\"text\""), "{}", out.code);
+    }
+
+    #[test]
+    fn emit_rust_allocates_valid_unique_slot_idents() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                r#"<div><rg-content select="123"></rg-content></div>"#,
+                &["slot_123:"],
+            ),
+            (
+                r#"<div><rg-content select="type"></rg-content></div>"#,
+                &["slot_type:"],
+            ),
+            (
+                r#"<div><rg-content select="children"></rg-content><rg-content></rg-content></div>"#,
+                &["slot_children:", "children:"],
+            ),
+            (
+                r#"<div><rg-content select="foo-bar"></rg-content><rg-content select="foo_bar"></rg-content></div>"#,
+                &["slot_foo_bar:", "slot_foo_bar_2:"],
+            ),
+        ];
+        for (i, (src, needles)) in cases.iter().enumerate() {
+            let parsed = rangular_parser::parse(src, &format!("leptos_slot_{i}.html"));
+            assert!(parsed.ok(), "{i}: {:?}", parsed.diagnostics);
+            let out = emit_rust(&parsed.template, &format!("leptos_slot_{i}_view"));
+            assert!(out.ok(), "{i}: {:?}", out.issues);
+            let compact = out.code.replace([' ', '\n'], "");
+            for needle in *needles {
+                assert!(
+                    compact.contains(needle),
+                    "{i}: missing `{needle}` in:\n{}",
+                    out.code
+                );
+            }
+            // Body call sites must use the same allocated param names.
+            if compact.contains("slot_foo_bar_2:") {
+                assert!(
+                    compact.contains("{slot_foo_bar_2()}"),
+                    "{i}: body must call allocated param:\n{}",
+                    out.code
+                );
+            }
+        }
     }
 
     #[test]
