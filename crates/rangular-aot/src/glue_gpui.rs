@@ -45,10 +45,8 @@ pub fn parse_style_length(raw: &str) -> Option<StyleLength> {
         let n: f32 = rest.trim().parse().ok()?;
         return Some(StyleLength::Px(n));
     }
-    if s.chars()
-        .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
-    {
-        let n: f32 = s.parse().ok()?;
+    // Bare number: allow `f32` forms (`+12`, `1e2`) but reject unit suffixes (`35vw`).
+    if let Ok(n) = s.parse::<f32>() {
         return Some(StyleLength::Px(n));
     }
     None
@@ -465,6 +463,8 @@ mod tests {
         assert_eq!(parse_style_length("2rem"), Some(StyleLength::Px(32.)));
         assert_eq!(parse_style_length("12"), Some(StyleLength::Px(12.)));
         assert_eq!(parse_style_length("0"), Some(StyleLength::Px(0.)));
+        assert_eq!(parse_style_length("+12"), Some(StyleLength::Px(12.)));
+        assert_eq!(parse_style_length("1e2"), Some(StyleLength::Px(100.)));
         assert_eq!(parse_style_length("35vw"), None);
         assert_eq!(parse_style_length(""), None);
         assert_eq!(parse_style_length("  "), None);

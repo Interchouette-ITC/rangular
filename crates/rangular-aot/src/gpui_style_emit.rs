@@ -667,8 +667,8 @@ fn border_edge_shorthand_tokens(edge_method: &str, value: &str) -> Option<TokenS
         let ident = syn::Ident::new(edge_method, proc_macro2::Span::call_site());
         quote! { .#ident(gpui::px(#px)) }
     };
-    if let Some(hex) = color {
-        width_tokens.extend(color_method("border_color", hex)?);
+    if let Some(color_tokens) = color.and_then(|hex| color_method("border_color", hex)) {
+        width_tokens.extend(color_tokens);
     }
     Some(width_tokens)
 }
@@ -1240,6 +1240,21 @@ mod tests {
         assert!(
             tokens.contains("border_color"),
             "edge shorthand must emit border_color:\n{tokens}"
+        );
+    }
+
+    #[test]
+    fn border_bottom_keeps_width_when_alpha_hex_unmapped() {
+        let sheet = compile_scss_to_gpui("div { border-bottom: 1px solid #12345678; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let tokens = style_chain_for_reporting(Some(&sheet), "div", &[], false).to_string();
+        assert!(
+            tokens.contains("border_b"),
+            "width must remain when alpha hex cannot map:\n{tokens}"
+        );
+        assert!(
+            !tokens.contains("border_color"),
+            "alpha hex must not emit border_color:\n{tokens}"
         );
     }
 
