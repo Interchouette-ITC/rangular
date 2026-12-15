@@ -131,8 +131,10 @@ If a published **stable** Release is missing some Tauri or GPUI demos (for
 example after a partial run), use
 [`release-desktop.yml`](../.github/workflows/release-desktop.yml):
 **Actions → Release desktop →** set `tag` to the existing `vX.Y.Z`.
-Draft and prerelease Releases are rejected; repair those with a local build and
-`gh release upload`, or republish as stable first.
+Only numeric tags matching `vX.Y.Z` are accepted. Draft or prerelease *status*
+on such a tag blocks the workflow until the Release is published stable.
+Tags like `v1.2.0-rc.1` fail the tag-format check even after you clear the
+prerelease flag: repair those with a local build and `gh release upload`.
 
 The prepare job checks out `refs/tags/vX.Y.Z`, lists assets already on that
 Release, and builds **only** the missing legs. GPUI legs are skipped when the
