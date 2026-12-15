@@ -29,7 +29,8 @@ fn parse_relative_length(rest: &str) -> Option<StyleLength> {
 
 fn parse_px_scaled(rest: &str, scale: f32) -> Option<StyleLength> {
     let n = finite_style_f32(rest.trim().parse().ok()?)?;
-    Some(StyleLength::Px(n * scale))
+    let px = finite_style_f32(n * scale)?;
+    Some(StyleLength::Px(px))
 }
 
 /// Parse a host style length string.
@@ -74,7 +75,9 @@ pub fn parse_style_em_px(raw: &str) -> f32 {
         .or_else(|| trimmed.strip_suffix("em"))
         .unwrap_or(trimmed);
     let number = number.trim();
-    finite_style_f32(number.parse().unwrap_or(0.)).map_or(0., |n| n * 16.)
+    finite_style_f32(number.parse().unwrap_or(0.))
+        .and_then(|n| finite_style_f32(n * 16.))
+        .unwrap_or(0.)
 }
 
 /// Parse a CSS color into a `gpui::rgb` payload (`0x00RRGGBB`).
@@ -693,11 +696,16 @@ mod tests {
         assert_eq!(parse_style_length("NaNrem"), None);
         assert_eq!(parse_style_length("infem"), None);
         assert_eq!(parse_style_length("badpx"), None);
+        // Finite mantissa, infinite after ×16 root scaling.
+        assert_eq!(parse_style_length("3e37rem"), None);
+        assert_eq!(parse_style_length("3e37em"), None);
         assert_eq!(parse_style_em_px("1.5"), 24.);
         assert_eq!(parse_style_em_px("2rem"), 32.);
         assert_eq!(parse_style_em_px("1em"), 16.);
         assert_eq!(parse_style_em_px("NaN"), 0.);
         assert_eq!(parse_style_em_px("inf"), 0.);
+        assert_eq!(parse_style_em_px("3e37"), 0.);
+        assert_eq!(parse_style_em_px("3e37rem"), 0.);
         assert_eq!(parse_style_em_px("rem"), 0.);
         assert_eq!(parse_style_em_px("em"), 0.);
         assert_eq!(parse_style_em_px(""), 0.);

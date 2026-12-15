@@ -402,8 +402,8 @@ fn decl_tokens_paint(prop: &str, value: &str) -> Option<TokenStream> {
             let trimmed = value.trim();
             if trimmed == "50%" || trimmed == "9999px" {
                 Some(quote! { .rounded_full() })
-            } else if trimmed.ends_with('%') {
-                // `rounded` takes AbsoluteLength; percentages are not AbsoluteLength.
+            } else if trimmed.ends_with('%') || trimmed.ends_with("vw") || trimmed.ends_with("vh") {
+                // `rounded` takes AbsoluteLength; relative / viewport lengths are not.
                 Some(quote! { .rounded_md() })
             } else {
                 length_method("rounded", value).or_else(|| Some(quote! { .rounded_md() }))
@@ -640,9 +640,10 @@ fn border_edge_shorthand_tokens(edge_method: &str, value: &str) -> Option<TokenS
     for part in &parts {
         match *part {
             "none" | "solid" | "dashed" | "dotted" => style = Some(part),
+            // Width before color: bare digit strings are also valid short hex colors.
+            token if parse_px(token).is_some() || token == "0" => width = Some(token),
             // Same as full `border:`: GPUI has one border color; apply it.
             token if crate::glue_gpui::parse_style_color(token).is_some() => color = Some(token),
-            token if parse_px(token).is_some() || token == "0" => width = Some(token),
             _ => return None,
         }
     }
@@ -1176,6 +1177,18 @@ mod tests {
         })
         .expect("percent radius");
         assert!(pct.to_string().contains("rounded_md"), "{pct}");
+        for viewport_radius in ["25vw", "10vh"] {
+            let tokens = decl_tokens(&GpuiDecl {
+                property: "border-radius".into(),
+                value: viewport_radius.into(),
+            })
+            .expect("viewport radius")
+            .to_string();
+            assert!(
+                tokens.contains("rounded_md") && !tokens.contains("relative"),
+                "{viewport_radius} radius must not use relative: {tokens}"
+            );
+        }
         assert!(parse_grid_tracks("repeat(70000, 1px)").is_none());
         let mut issues = Vec::new();
         report_unmapped_decls(
@@ -1420,6 +1433,17 @@ mod tests {
         assert!(
             named.contains("border_color") && named.contains("0x00ff_0000"),
             "named edge colors must emit: {named}"
+        );
+        // Unitless digit width must not be consumed as a bare hex color.
+        let digit_width = decl_tokens(&GpuiDecl {
+            property: "border-bottom".into(),
+            value: "100 solid #f00".into(),
+        })
+        .expect("digit width before color")
+        .to_string();
+        assert!(
+            digit_width.contains("border_b") && digit_width.contains("border_color"),
+            "digit width must remain a width: {digit_width}"
         );
         let eight = color_method("bg", "#11223344")
             .expect("8-digit hex")
