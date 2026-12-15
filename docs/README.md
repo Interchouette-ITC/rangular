@@ -113,18 +113,18 @@ packages are implementation crates pulled in transitively; do not depend on
 them directly.
 
 > **Availability:** releases are on [crates.io](https://crates.io/) from
-> 1.1.0. For unreleased changes, use the git or path form shown in
-> [Use it in your project](#use-it-in-your-project).
+> 1.1.0 (GPUI backend from 1.2.0). For unreleased changes, use the git or
+> path form shown in [Use it in your project](#use-it-in-your-project).
 
 ```toml
 [dependencies]
 leptos = { version = "0.8", features = ["csr"] } # or "ssr" / "hydrate"
-rangular = "1.1.0"
+rangular = "1.2.0"
 web-sys = { version = "0.3", features = ["Event", "MouseEvent", "HtmlInputElement"] }
 wasm-bindgen = "0.2"
 
 [build-dependencies]
-rangular-build = "1.1.0"
+rangular-build = "1.2.0"
 ```
 
 `web-sys` and `wasm-bindgen` are needed only when templates bind DOM events or
@@ -154,11 +154,11 @@ window instead of Leptos. Full guide: [`GPUI.md`](GPUI.md) and
 
 ```toml
 [dependencies]
-gpui = { package = "gpui-kit", version = "0.13" }
-rangular = "1.1.0"
+gpui = { package = "gpui-kit", version = "1" }
+rangular = { version = "1.2.0", features = ["gpui"] }
 
 [build-dependencies]
-rangular-build = "1.1.0"
+rangular-build = "1.2.0"
 ```
 
 ```rust
@@ -500,16 +500,16 @@ Language details: [`SPEC.md`](SPEC.md). Fixture layout:
 
 ## Use it in your project
 
-### crates.io (from 1.1.0)
+### crates.io
 
 Use the [Quick start](#quick-start) dependencies:
 
 ```toml
 [dependencies]
-rangular = "1.1.0"
+rangular = "1.2.0"
 
 [build-dependencies]
-rangular-build = "1.1.0"
+rangular-build = "1.2.0"
 ```
 
 ### Cargo (git), for unreleased changes
@@ -658,14 +658,15 @@ Shipped on `dev` (fixture-backed):
 - [x] Host-side validation helpers (`required`, length, `pattern`, `first_error`; fixtures; not NgModel)
 - [x] Facade-only consumption: generated views need only `rangular` + `rangular-build`
 - [x] Native SSR and SSR-to-browser hydration covered by tests
-- [x] crates.io publication prepared for all nine packages (1.1.0, see [`RELEASING.md`](RELEASING.md))
+- [x] crates.io publication for all nine packages (see [`RELEASING.md`](RELEASING.md))
+- [x] GPUI AOT backend (`Backend::Gpui`, `demo-gpui`, docs; from 1.2.0)
 
 Still future:
 
 - Full Angular forms / `NgModel` / reactive validators
 - Grow the subset only when fixtures land (habit stays)
 - Other emitters ([Dioxus](https://dioxuslabs.com/), [egui](https://www.egui.rs/),
-  [iced](https://iced.rs/)) remain open; GPUI is the committed second backend.
+  [iced](https://iced.rs/)) remain open.
 
 ## Docs
 

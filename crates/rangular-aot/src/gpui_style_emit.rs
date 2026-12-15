@@ -1008,8 +1008,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
-    fn remaining_layout_paint_and_grid_helpers() {
+    fn empty_style_helpers_and_grid_track_basics() {
         assert!(style_chain_for_element(None, "div", &[], false, None).is_empty());
         assert!(
             style_chain_for_element_with_tracks(None, "div", &[], false, None)
@@ -1044,7 +1043,10 @@ mod tests {
         ] {
             assert!(!wrap_child_for_track(&track, &child).is_empty());
         }
+    }
 
+    #[test]
+    fn layout_paint_decl_tokens_cover_common_values() {
         let col_rev = [
             GpuiDecl {
                 property: "display".into(),
@@ -1098,7 +1100,10 @@ mod tests {
                 value: value.into(),
             });
         }
+    }
 
+    #[test]
+    fn host_and_grid_sheet_helpers() {
         let sheet = compile_scss_to_gpui_best_effort(
             r"
             :host { z-index: 4; width: 100%; padding: 1px; font-size: 12px; }
@@ -1136,7 +1141,10 @@ mod tests {
         parse_simple_track("3fr");
         parse_simple_track("auto");
         parse_track_px("0");
+    }
 
+    #[test]
+    fn grid_padding_radius_and_unmapped_display() {
         let row_flex = [GpuiDecl {
             property: "display".into(),
             value: "flex".into(),
