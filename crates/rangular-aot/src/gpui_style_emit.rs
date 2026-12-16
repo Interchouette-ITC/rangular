@@ -286,18 +286,12 @@ pub fn report_unmapped_interaction_decls(
             ));
             continue;
         }
+        // `z-index` returns `Some(empty)` from `decl_tokens` and is handled above.
         match decl_tokens(decl) {
             None => issues.push(crate::error::AotIssue::error(
                 "RANG324",
                 format!(
                     "GPUI style: no mapping for `{}: {}`",
-                    decl.property, decl.value
-                ),
-            )),
-            Some(tokens) if tokens.is_empty() => issues.push(crate::error::AotIssue::error(
-                "RANG324",
-                format!(
-                    "GPUI style: no mapping for `{}: {}` on :hover/:active/:focus",
                     decl.property, decl.value
                 ),
             )),
@@ -1423,6 +1417,32 @@ mod tests {
             .to_string()
             .replace(' ', "");
         assert!(button.contains(".active"), "{button}");
+    }
+
+    #[test]
+    fn interaction_z_index_only_emits_no_refinement() {
+        let sheet = compile_scss_to_gpui("div:hover { z-index: 10; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let tokens = interaction_style_chain_for_element(Some(&sheet), "div", &[], false, None);
+        assert!(
+            tokens.is_empty(),
+            "z-index has no fluent hover mapping: {tokens}"
+        );
+        let mut issues = Vec::new();
+        let decls = sheet.decls_for_element_pseudo(
+            "div",
+            &[],
+            false,
+            None,
+            rangular_css::GpuiPseudo::Hover,
+        );
+        report_unmapped_interaction_decls(&decls, &mut issues);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.code == "RANG324" && i.message.contains("z-index")),
+            "{issues:?}"
+        );
     }
 
     #[test]
