@@ -56,7 +56,8 @@ where
 /// Tooltip builder for generated `[title]` bindings (and hand-written GPUI views).
 ///
 /// Builds a gpui-kit [`Tooltip`](gpui::component::tooltip::Tooltip). Requires the
-/// `gpui` feature on `rangular`.
+/// `gpui` feature on `rangular`. Call `gpui::init(cx)` once at app startup before
+/// any window can hover a title tooltip (Kit reads the theme global).
 pub fn title_tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + Clone + 'static {
     move |window, cx| kit::tooltip::Tooltip::new(text.clone()).build(window, cx)
 }
@@ -112,9 +113,11 @@ pub fn control_size(size: &str) -> Option<kit::Size> {
 
 /// Register a hook for template `(click)` / `(change)` / … handlers.
 ///
-/// When set, generated views call this with the handler name, evaluated args,
-/// and the live GPUI `Window` / `App` instead of only [`Host::call`]. Banana
-/// writebacks still use [`Host::set`] and skip the hook.
+/// When set, this **replaces** [`Host::call`] for generated handlers: the hook
+/// receives the handler name, evaluated args, and the live GPUI `Window` /
+/// `App`, and must dispatch or forward every ordinary handler. Banana
+/// writebacks still use [`Host::set`] and skip the hook. Image `(load)` /
+/// `(error)` still use [`Host::call`].
 pub fn on_action<H, F>(host: &GpuiHost<H>, hook: F)
 where
     H: Host + 'static,

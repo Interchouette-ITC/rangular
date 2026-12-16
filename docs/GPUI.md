@@ -88,16 +88,20 @@ rangular-build = "1.2.0"
 ```
 
 From a checkout or unreleased git tip, use path or git deps instead of the
-version pins above. Select `Backend::Gpui` in `build.rs`. A generic generated
-`[title]` / `title` always go through `rangular::gpui::title_tooltip` (kit
-`Tooltip`). On Kit button/switch the control is wrapped in a `div` that carries
-that tooltip, because kit only exposes `.tooltip(SharedString)`. Generated kit
-controls use `rangular::gpui::kit::…` (not `gpui::component::…`) so apps that
-depend on crates.io `gpui` 0.3 and `gpui-kit` under separate names still
-compile. Template handlers that need `Window` / `App` register
-`rangular::gpui::on_action`. Bound `[id]="…"` sets the GPUI element id from the
-host (inside `@for`, the track key is appended) so side-by-side controls do not
-share tooltip or hover state. Requires `features = ["gpui"]`.
+version pins above. Select `Backend::Gpui` in `build.rs`. Bound `[title]` and
+Kit-control `title` / `[title]` go through `rangular::gpui::title_tooltip` (kit
+`Tooltip`). Static `title` on ordinary elements (for example `<div title="…">`)
+is not emitted yet. On Kit button/switch the control is wrapped in a `div` that
+carries that tooltip, because kit only exposes `.tooltip(SharedString)`.
+Generated kit controls use `rangular::gpui::kit::…` (not `gpui::component::…`)
+so apps that depend on crates.io `gpui` 0.3 and `gpui-kit` under separate names
+still compile. Template handlers that need `Window` / `App` register
+`rangular::gpui::on_action`. That hook **replaces** `Host::call` for generated
+handlers: the callback must dispatch or forward every ordinary handler name,
+including ones that do not need `Window` / `App`. Image `(load)` / `(error)`
+still use `Host::call`. Bound `[id]="…"` sets the GPUI element id from the host
+(inside `@for`, the track key is appended) so side-by-side controls do not share
+tooltip or hover state. Requires `features = ["gpui"]`.
 
 You do **not** need Leptos, `web-sys`, or Trunk for a GPUI-only app.
 
@@ -158,6 +162,8 @@ mod components;
 
 fn main() {
     Application::new().run(|cx: &mut gpui::App| {
+        // Installs Kit theme globals; required before any `title_tooltip` hover.
+        gpui::init(cx);
         cx.open_window(
             gpui::WindowOptions::default(),
             |window, cx| {

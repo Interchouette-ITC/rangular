@@ -46,7 +46,12 @@ Rules map to a [`GpuiTarget`](../crates/rangular-css/src/gpui_style.rs) and opti
 for supported declarations on ordinary elements. Kit `<button>` / `<switch>`
 skip those refinements (kit theming owns hover/active/disabled). Strict
 compilation reports **RANG324** when a matched pseudo rule contains a
-declaration without a GPUI builder mapping.
+declaration without a GPUI builder mapping. GPUI applies refinements in a fixed
+order (focus before hover), so overlapping states may not match CSS source
+order. Pseudo `z-index` is **RANG324** until interaction-specific priority
+exists. Bound `[class.x]` base styles use `.when`; that class's `:hover` /
+`:active` / `:focus` merge into the element's single refinement setter (GPUI
+allows only one `.hover` / `.active` / `.focus` per element).
 
 **`:has(.child)`** – parent class rules when a descendant class is present;
 used for open-state styling (e.g. color-field palette).

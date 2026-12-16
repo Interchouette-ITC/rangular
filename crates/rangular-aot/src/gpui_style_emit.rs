@@ -267,6 +267,45 @@ pub fn report_unmapped_decls(decls: &[&GpuiDecl], issues: &mut Vec<crate::error:
     }
 }
 
+/// Like [`report_unmapped_decls`] for `:hover` / `:active` / `:focus` bodies.
+///
+/// Pseudo `z-index` is rejected: base `z-index` uses `gpui::deferred`, which
+/// interaction refinements cannot express yet.
+pub fn report_unmapped_interaction_decls(
+    decls: &[&GpuiDecl],
+    issues: &mut Vec<crate::error::AotIssue>,
+) {
+    for decl in decls {
+        if decl.property == "z-index" {
+            issues.push(crate::error::AotIssue::error(
+                "RANG324",
+                format!(
+                    "GPUI style: no mapping for `{}: {}` on :hover/:active/:focus",
+                    decl.property, decl.value
+                ),
+            ));
+            continue;
+        }
+        match decl_tokens(decl) {
+            None => issues.push(crate::error::AotIssue::error(
+                "RANG324",
+                format!(
+                    "GPUI style: no mapping for `{}: {}`",
+                    decl.property, decl.value
+                ),
+            )),
+            Some(tokens) if tokens.is_empty() => issues.push(crate::error::AotIssue::error(
+                "RANG324",
+                format!(
+                    "GPUI style: no mapping for `{}: {}` on :hover/:active/:focus",
+                    decl.property, decl.value
+                ),
+            )),
+            Some(_) => {}
+        }
+    }
+}
+
 fn decl_tokens(decl: &GpuiDecl) -> Option<TokenStream> {
     let prop = decl.property.as_str();
     let value = decl.value.as_str();

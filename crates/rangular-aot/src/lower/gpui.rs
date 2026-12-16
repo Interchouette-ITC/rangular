@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use rangular_css::GpuiStyleSheet;
+use rangular_css::{GpuiPseudo, GpuiStyleSheet};
 use rangular_expr::Expr;
 use rangular_parser::{
     Attr, Element, ForBlock, IfBlock, Node, Projection, ProjectionSlotNames, Template,
@@ -15,9 +15,9 @@ use rangular_parser::{
 use crate::error::{AotIssue, EmitResult, EmitTokens};
 use crate::expr_quote::expr_tokens;
 use crate::gpui_style_emit::{
-    GridTrack, interaction_style_chain_for_element, style_chain_for_element_with_tracks,
-    style_chain_for_reporting, style_chain_from_decls, style_font_size_px, style_has_padding,
-    width_is_full, wrap_child_for_track, z_index_priority,
+    GridTrack, style_chain_for_element_with_tracks, style_chain_for_reporting,
+    style_chain_from_decls, style_font_size_px, style_has_padding, width_is_full,
+    wrap_child_for_track, z_index_priority,
 };
 
 struct Scope<'src> {
@@ -583,12 +583,19 @@ fn bound_type_attr(attrs: &[Attr]) -> bool {
 }
 
 fn event_attr<'a>(attrs: &'a [Attr], want: &str) -> Option<&'a Expr> {
-    attrs.iter().find_map(|attr| match attr {
-        Attr::Event { name, expr, .. } | Attr::Output { name, expr, .. } if name == want => {
-            Some(expr)
-        }
-        _ => None,
-    })
+    event_attrs(attrs, want).into_iter().next()
+}
+
+fn event_attrs<'a>(attrs: &'a [Attr], want: &str) -> Vec<&'a Expr> {
+    attrs
+        .iter()
+        .filter_map(|attr| match attr {
+            Attr::Event { name, expr, .. } | Attr::Output { name, expr, .. } if name == want => {
+                Some(expr)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn reject_unsupported_input(
@@ -634,7 +641,7 @@ fn report_unmapped_element_decls(
         rangular_css::GpuiPseudo::Focus,
     ] {
         let decls = sheet.decls_for_element_pseudo(tag, classes, as_host, input_type, pseudo);
-        crate::gpui_style_emit::report_unmapped_decls(&decls, issues);
+        crate::gpui_style_emit::report_unmapped_interaction_decls(&decls, issues);
     }
 }
 
@@ -658,60 +665,28 @@ fn lower_element(
         return lower_nodes(body, issues, scope, templates, hoist, ctx, false);
     }
 
-    let tag = el.tag.as_str();
-    let classes = static_classes(&el.attrs);
+    let PreparedElement {
+        tag,
+        classes,
+        kind,
+        is_text_input,
+        is_img,
+        is_kit,
+        mut chain,
+        img_element_id,
+        id_attached,
+        flex_tracks,
+    } = prepare_element_chain(el, issues, scope, hoist, ctx, as_host)?;
     let class_refs: Vec<&str> = classes.iter().map(String::as_str).collect();
-    let input_type = static_attr_value(&el.attrs, "type").unwrap_or("text");
-    if reject_unsupported_input(tag, input_type, &el.attrs, issues) {
-        return None;
-    }
-    let kind = element_kind(tag, input_type);
-    let is_text_input = matches!(kind, ElementKind::TextInput);
-    let is_img = matches!(kind, ElementKind::Img);
-    let input_ty = (tag == "input").then_some(input_type);
-    if let Some(sheet) = ctx.styles
-        && !sheet.lenient
-    {
-        report_unmapped_element_decls(sheet, tag, &class_refs, as_host, input_ty, issues);
-    }
-    let (style_tokens_pre, flex_tracks) =
-        style_chain_for_element_with_tracks(ctx.styles, tag, &class_refs, as_host, input_ty);
-    // Kit Button/Switch own hover/active/disabled visuals; their `.hover(Hsla)`
-    // API conflicts with GPUI `.hover(|style| …)` refinements.
-    let interaction_style_tokens = if matches!(kind, ElementKind::Button | ElementKind::Switch) {
-        TokenStream::new()
-    } else {
-        interaction_style_chain_for_element(ctx.styles, tag, &class_refs, as_host, input_ty)
-    };
-
-    let load_event = event_attr(&el.attrs, "load");
-    let error_event = event_attr(&el.attrs, "error");
-    let mut img_element_id: Option<String> = None;
-    let mut chain = kit_control_chain(el, tag, kind, scope, hoist, issues).unwrap_or_else(|| {
-        if is_img {
-            img_element_chain(
-                &el.attrs,
-                scope,
-                hoist,
-                load_event,
-                error_event,
-                &mut img_element_id,
-            )
-        } else {
-            div_tag_baseline(tag, kind, input_type, ctx, &class_refs, as_host)
-        }
-    });
-    chain = quote! { #chain #style_tokens_pre #interaction_style_tokens };
-    chain = apply_has_class_styles(chain, el, ctx, scope, hoist, &class_refs);
 
     let disabled_expr = bound_prop_expr(&el.attrs, "disabled");
     let (needs_id, event_tokens, prop_tokens) =
         lower_element_attrs(&el.attrs, issues, scope, hoist, ctx, disabled_expr, kind);
-    if !matches!(kind, ElementKind::Button | ElementKind::Switch) {
+    if !is_kit && !id_attached {
         chain = attach_element_id(
             chain,
             &el.attrs,
-            tag,
+            tag.as_str(),
             scope,
             hoist,
             img_element_id.as_deref(),
@@ -747,11 +722,140 @@ fn lower_element(
         quote! { #chain #prop_tokens #event_tokens #children },
     );
     let element = kit_title_via_title_tooltip(kind, &el.attrs, element, scope, hoist);
-    if let Some(z) = z_index_priority(ctx.styles, tag, &class_refs, as_host) {
+    if let Some(z) = z_index_priority(ctx.styles, tag.as_str(), &class_refs, as_host) {
         Some(quote! { gpui::deferred(#element).with_priority(#z as usize) })
     } else {
         Some(element)
     }
+}
+
+#[allow(clippy::struct_excessive_bools)]
+struct PreparedElement {
+    tag: String,
+    classes: Vec<String>,
+    kind: ElementKind,
+    is_text_input: bool,
+    is_img: bool,
+    is_kit: bool,
+    chain: TokenStream,
+    img_element_id: Option<String>,
+    id_attached: bool,
+    flex_tracks: Option<Vec<GridTrack>>,
+}
+
+#[allow(clippy::too_many_lines)]
+fn prepare_element_chain(
+    el: &Element,
+    issues: &mut Vec<AotIssue>,
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+    ctx: &LowerCtx<'_>,
+    as_host: bool,
+) -> Option<PreparedElement> {
+    let tag = el.tag.clone();
+    let classes = static_classes(&el.attrs);
+    let class_refs: Vec<&str> = classes.iter().map(String::as_str).collect();
+    let input_type = static_attr_value(&el.attrs, "type").unwrap_or("text");
+    if reject_unsupported_input(tag.as_str(), input_type, &el.attrs, issues) {
+        return None;
+    }
+    let kind = element_kind(tag.as_str(), input_type);
+    let is_text_input = matches!(kind, ElementKind::TextInput);
+    let is_img = matches!(kind, ElementKind::Img);
+    let is_kit = matches!(kind, ElementKind::Button | ElementKind::Switch);
+    let input_ty = (tag == "input").then_some(input_type);
+    if let Some(sheet) = ctx.styles
+        && !sheet.lenient
+    {
+        report_unmapped_element_decls(sheet, tag.as_str(), &class_refs, as_host, input_ty, issues);
+    }
+    let (style_tokens_pre, flex_tracks) = style_chain_for_element_with_tracks(
+        ctx.styles,
+        tag.as_str(),
+        &class_refs,
+        as_host,
+        input_ty,
+    );
+    let bound_class_pairs: Vec<(String, TokenStream)> = el
+        .attrs
+        .iter()
+        .filter_map(|attr| match attr {
+            Attr::Class { name, expr, .. } => {
+                let ex = hoist.hoist_expr(expr);
+                Some((name.clone(), ex))
+            }
+            _ => None,
+        })
+        .collect();
+    let interaction_style_tokens = if is_kit {
+        TokenStream::new()
+    } else {
+        interaction_style_chain_with_bound_classes(
+            ctx.styles,
+            tag.as_str(),
+            &class_refs,
+            &bound_class_pairs,
+            as_host,
+            input_ty,
+            &scope_loop(scope),
+        )
+    };
+    let needs_active_id = element_has_active_refinement(
+        ctx.styles,
+        tag.as_str(),
+        &class_refs,
+        &bound_class_pairs,
+        as_host,
+        input_ty,
+    );
+    let load_event = event_attr(&el.attrs, "load");
+    let error_event = event_attr(&el.attrs, "error");
+    let mut img_element_id: Option<String> = None;
+    let chain =
+        kit_control_chain(el, tag.as_str(), kind, scope, hoist, issues).unwrap_or_else(|| {
+            if is_img {
+                img_element_chain(
+                    &el.attrs,
+                    scope,
+                    hoist,
+                    load_event,
+                    error_event,
+                    &mut img_element_id,
+                )
+            } else {
+                div_tag_baseline(tag.as_str(), kind, input_type, ctx, &class_refs, as_host)
+            }
+        });
+    let (chain, id_attached) = if !is_kit && needs_active_id {
+        (
+            attach_element_id(
+                chain,
+                &el.attrs,
+                tag.as_str(),
+                scope,
+                hoist,
+                img_element_id.as_deref(),
+                true,
+            ),
+            true,
+        )
+    } else {
+        (chain, false)
+    };
+    let chain = quote! { #chain #style_tokens_pre #interaction_style_tokens };
+    let chain = apply_has_class_styles(chain, el, ctx, scope, hoist, &class_refs);
+    Some(PreparedElement {
+        tag,
+        classes,
+        kind,
+        is_text_input,
+        is_img,
+        is_kit,
+        chain,
+        img_element_id,
+        id_attached,
+        flex_tracks,
+    })
 }
 
 fn kit_control_chain(
@@ -1087,7 +1191,7 @@ fn button_label_from_text_nodes(
             for node in nodes {
                 if let Node::Text(text, _) = node {
                     let lit = Literal::string(text.trim());
-                    parts.push(quote! { #lit });
+                    parts.push(quote! { String::from(#lit) });
                 }
                 if let Node::Interpolation(expr, _) = node {
                     let ex = hoist.hoist_expr(expr);
@@ -1615,14 +1719,15 @@ fn wire_checked_control_toggle(
 }
 
 /// Kit `Switch::on_click` receives the requested checked value (`&bool`).
+///
+/// Runs every `(change)` / `(click)` expression (banana writeback first when
+/// present, then explicit handlers) so `[(checked)]` and `(change)` both fire.
 fn wire_switch_toggle(
-    handler_expr: &Expr,
+    handler_exprs: &[&Expr],
     scope: &Scope<'_>,
     hoist: &mut HoistState,
     disabled_ex: Option<&TokenStream>,
 ) -> TokenStream {
-    let handler = event_handler_name(handler_expr);
-    let handler_ex = hoist.hoist_expr(handler_expr);
     let event_scope = scope_loop_event(scope);
     let owned_captures = event_owned_captures(scope);
     let disabled_clone =
@@ -1637,28 +1742,55 @@ fn wire_switch_toggle(
             }
         },
     );
-    let handler_capture = capture_hoisted_expr(&handler_ex, scope);
     let host_capture = capture_host_for_handler(scope);
     let notify = notify_bound(&quote! { __rangular_host_ev });
+    let mut banana_first: Vec<&Expr> = Vec::new();
+    let mut rest: Vec<&Expr> = Vec::new();
+    for expr in handler_exprs {
+        if rangular_parser::banana_set_target(expr).is_some() {
+            banana_first.push(expr);
+        } else {
+            rest.push(expr);
+        }
+    }
+    banana_first.extend(rest);
+    let multi = banana_first.len() > 1;
+    let mut dispatches = Vec::new();
+    let mut captures = Vec::new();
+    for (i, handler_expr) in banana_first.into_iter().enumerate() {
+        let handler = event_handler_name(handler_expr);
+        let handler_ex = hoist.hoist_expr(handler_expr);
+        let capture = capture_hoisted_expr(&handler_ex, scope);
+        let bind = format_ident!("__rangular_sw_ex_{i}");
+        captures.push(quote! { let #bind = #capture; });
+        let next_value = if multi {
+            quote! { __rangular_next.clone() }
+        } else {
+            quote! { __rangular_next }
+        };
+        dispatches.push(quote! {
+            rangular::gpui::emit_native_event_call_scoped_in(
+                &__rangular_host_ev,
+                #handler,
+                &#bind,
+                "change",
+                #next_value,
+                #event_scope,
+                window,
+                cx,
+            );
+        });
+    }
     quote! {
         .on_click({
             let __rangular_host_ev = #host_capture;
-            let __rangular_ex = #handler_capture;
+            #(#captures)*
             #owned_captures
             #disabled_clone
             move |checked: &bool, window, cx| {
                 #disabled_guard
                 let __rangular_next = checked.to_string();
-                rangular::gpui::emit_native_event_call_scoped_in(
-                    &__rangular_host_ev,
-                    #handler,
-                    &__rangular_ex,
-                    "change",
-                    __rangular_next,
-                    #event_scope,
-                    window,
-                    cx,
-                );
+                #(#dispatches)*
                 #notify
             }
         })
@@ -1774,15 +1906,23 @@ fn wire_kind_controls(
     }
 
     if matches!(kind, ElementKind::Switch) {
-        let switch_handler = change_event.or_else(|| event_attr(attrs, "click"));
-        if checked_expr.is_none() && switch_handler.is_some() {
+        let mut switch_handlers = event_attrs(attrs, "change");
+        if let Some(click) = event_attr(attrs, "click") {
+            switch_handlers.push(click);
+        }
+        if checked_expr.is_none() && !switch_handlers.is_empty() {
             issues.push(AotIssue::error(
                 "RANG411",
                 "GPUI switch with (change) or (click) requires [checked] or [(checked)]",
             ));
-        } else if let (Some(_), Some(handler_expr)) = (checked_expr, switch_handler) {
+        } else if checked_expr.is_some() && !switch_handlers.is_empty() {
             needs_id = true;
-            event_tokens.extend(wire_switch_toggle(handler_expr, scope, hoist, disabled_ex));
+            event_tokens.extend(wire_switch_toggle(
+                &switch_handlers,
+                scope,
+                hoist,
+                disabled_ex,
+            ));
         }
     }
 
@@ -2082,9 +2222,12 @@ fn kit_title_via_title_tooltip(
         return element;
     };
     let wrap_id = native_control_id(attrs, "title", scope, hoist);
+    // Parent-facing flex growth must live on the wrapper (it becomes the flex item).
     quote! {
         gpui::div()
             .id(#wrap_id)
+            .flex()
+            .flex_1()
             .tooltip(#tooltip)
             .child(#element)
     }
@@ -2288,10 +2431,12 @@ fn class_binding_tokens(
     if let Some(sheet) = ctx.styles
         && !sheet.lenient
     {
-        let decls = sheet.decls_for_element("", &[name], false, None);
-        crate::gpui_style_emit::report_unmapped_decls(&decls, issues);
+        // Base + pseudo validation (pseudos emit once on the element chain).
+        report_unmapped_element_decls(sheet, "", &[name], false, None, issues);
     }
-    let class_style = style_chain_for_reporting(ctx.styles, "", &[name], false);
+    // Base styles only: interaction refinements are merged once on the element
+    // (see `interaction_style_chain_with_bound_classes`) so `.hover` is not set twice.
+    let class_style = style_chain_for_element_with_tracks(ctx.styles, "", &[name], false, None).0;
     if class_style.is_empty() {
         quote! {
             .when(host.eval_truthy_scoped(&#ex, #loop_scope), |el| {
@@ -2305,6 +2450,76 @@ fn class_binding_tokens(
             })
         }
     }
+}
+
+fn element_has_active_refinement(
+    sheet: Option<&GpuiStyleSheet>,
+    tag: &str,
+    classes: &[&str],
+    bound_classes: &[(String, TokenStream)],
+    as_host: bool,
+    input_type: Option<&str>,
+) -> bool {
+    let Some(sheet) = sheet else {
+        return false;
+    };
+    let static_active =
+        sheet.decls_for_element_pseudo(tag, classes, as_host, input_type, GpuiPseudo::Active);
+    if !style_chain_from_decls(&static_active).is_empty() {
+        return true;
+    }
+    bound_classes.iter().any(|(name, _)| {
+        let decls =
+            sheet.decls_for_element_pseudo("", &[name.as_str()], false, None, GpuiPseudo::Active);
+        !style_chain_from_decls(&decls).is_empty()
+    })
+}
+
+fn interaction_style_chain_with_bound_classes(
+    sheet: Option<&GpuiStyleSheet>,
+    tag: &str,
+    classes: &[&str],
+    bound_classes: &[(String, TokenStream)],
+    as_host: bool,
+    input_type: Option<&str>,
+    loop_scope: &TokenStream,
+) -> TokenStream {
+    let Some(sheet) = sheet else {
+        return TokenStream::new();
+    };
+    let mut out = TokenStream::new();
+    for (pseudo, method) in [
+        (GpuiPseudo::Hover, "hover"),
+        (GpuiPseudo::Active, "active"),
+        (GpuiPseudo::Focus, "focus"),
+    ] {
+        let static_decls =
+            sheet.decls_for_element_pseudo(tag, classes, as_host, input_type, pseudo);
+        let static_style = style_chain_from_decls(&static_decls);
+        let mut bound_refinements = TokenStream::new();
+        for (name, ex) in bound_classes {
+            let decls = sheet.decls_for_element_pseudo("", &[name.as_str()], false, None, pseudo);
+            let style = style_chain_from_decls(&decls);
+            if style.is_empty() {
+                continue;
+            }
+            bound_refinements.extend(quote! {
+                .when(host.eval_truthy_scoped(&#ex, #loop_scope), |style| {
+                    style #style
+                })
+            });
+        }
+        if static_style.is_empty() && bound_refinements.is_empty() {
+            continue;
+        }
+        let method = syn::Ident::new(method, proc_macro2::Span::call_site());
+        out.extend(quote! {
+            .#method(|style| {
+                style #static_style #bound_refinements
+            })
+        });
+    }
+    out
 }
 
 fn event_handler_name(expr: &Expr) -> String {
@@ -3780,6 +3995,70 @@ mod tests {
             out.issues.iter().any(|issue| {
                 issue.code == "RANG411" && issue.message.contains("unsupported size `huge`")
             }),
+            "{:?}",
+            out.issues
+        );
+    }
+
+    #[test]
+    fn active_refinement_attaches_id_before_active_setter() {
+        let parsed = parse("<div class=\"row\"></div>", "active.html");
+        let sheet = compile_scss_to_gpui(".row:active { color: #ffffff; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = emit_gpui_with_styles(&parsed.template, "active_view", Some(&sheet));
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        let id_at = compact.find(".id(").expect("stateful id");
+        let active_at = compact.find(".active(").expect("active refinement");
+        assert!(id_at < active_at, "id before active: {}", out.code);
+    }
+
+    #[test]
+    fn switch_banana_and_explicit_change_both_dispatch() {
+        let parsed = parse(
+            r#"<switch [(checked)]="used" (change)="commit($event)"></switch>"#,
+            "switch-both.html",
+        );
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "switch_both_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            out.code.contains("\"$bananaSet\"") && out.code.contains("\"commit\""),
+            "{}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn bound_class_hover_emits_single_hover_setter() {
+        let parsed = parse(
+            r#"<div class="base" [class.hot]="on"></div>"#,
+            "bound-hover.html",
+        );
+        let sheet = compile_scss_to_gpui(
+            ".base:hover { background-color: #ff0000; } .hot:hover { color: #0000ff; }",
+        );
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = emit_gpui_with_styles(&parsed.template, "bound_hover_view", Some(&sheet));
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert_eq!(
+            compact.matches(".hover(").count(),
+            1,
+            "one hover setter: {}",
+            out.code
+        );
+        assert!(compact.contains("eval_truthy_scoped"), "{}", out.code);
+    }
+
+    #[test]
+    fn pseudo_z_index_reports_rang324() {
+        let parsed = parse("<div class=\"row\"></div>", "zhover.html");
+        let sheet = compile_scss_to_gpui(".row:hover { z-index: 10; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = emit_gpui_with_styles(&parsed.template, "zhover_view", Some(&sheet));
+        assert!(
+            out.issues.iter().any(|issue| issue.code == "RANG324"),
             "{:?}",
             out.issues
         );
