@@ -175,8 +175,9 @@ jobs:
             demo-leptos -> target
 
       # Apple clang has no wasm32 target; arborium-sysroot needs a real wasm CC.
-      # Current Homebrew `llvm` has no x86_64-darwin bottle (source builds hang on
-      # macos-15-intel). Prefer `llvm@17`, which still ships Intel mac bottles.
+      # Homebrew `llvm` / `llvm@17` bottles are unreliable on macos-15-intel (no
+      # matching bottle → hung source builds). Use an official x86_64 tarball
+      # there; keep Homebrew bottles on Apple Silicon.
       - name: Install LLVM for wasm C (macOS)
         if: runner.os == 'macOS'
         env:
@@ -184,8 +185,19 @@ jobs:
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
         run: |
           set -euo pipefail
-          brew install --force-bottle llvm@17
-          LLVM_PREFIX="$(brew --prefix llvm@17)"
+          ARCH="$(uname -m)"
+          if [ "$ARCH" = "x86_64" ]; then
+            VER=15.0.7
+            PKG="clang+llvm-${VER}-x86_64-apple-darwin21.0"
+            curl -fsSL \
+              "https://github.com/llvm/llvm-project/releases/download/llvmorg-${VER}/${PKG}.tar.xz" \
+              | tar -xJ -C "${RUNNER_TEMP}"
+            LLVM_PREFIX="${RUNNER_TEMP}/${PKG}"
+          else
+            brew install --force-bottle llvm@17
+            LLVM_PREFIX="$(brew --prefix llvm@17)"
+          fi
+          test -x "${LLVM_PREFIX}/bin/clang"
           echo "CC_wasm32_unknown_unknown=${LLVM_PREFIX}/bin/clang" >> "$GITHUB_ENV"
           echo "AR_wasm32_unknown_unknown=${LLVM_PREFIX}/bin/llvm-ar" >> "$GITHUB_ENV"
 
