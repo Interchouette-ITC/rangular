@@ -168,4 +168,6 @@ A full `release.yml` publish writes a sidecar for every expected binary.
 `Release desktop` backfill only hashes binaries it **uploads**; assets that
 already existed on the Release keep their prior sidecar (if any). Older
 uploads that never got a `.sha256` stay unverified until rebuilt or hashed
-in a later full release.
+in a later full release. If `SHA256SUMS` is missing or omits a sidecar that
+is already on the Release, a checksum-only dispatch refreshes the aggregate
+without rebuilding binaries.

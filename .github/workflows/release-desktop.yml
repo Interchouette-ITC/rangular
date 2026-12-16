@@ -136,11 +136,31 @@ jobs:
 
           NEED=false
           [ "$TAURI" != '[]' ] || [ "$GPUI" != '[]' ] && NEED=true
-          # Sidecars present but aggregate missing: refresh SHA256SUMS without rebuilds.
-          if ! has SHA256SUMS; then
-            if printf '%s\n' "${HAVE[@]}" | grep -q '\.sha256$'; then
+          # Refresh SHA256SUMS when sidecars exist but the aggregate is missing or
+          # stale (e.g. upload succeeded, then sums rewrite aborted).
+          SIDECARS=()
+          while IFS= read -r line || [ -n "${line:-}" ]; do
+            [ -n "${line:-}" ] || continue
+            SIDECARS+=("$line")
+          done < <(printf '%s\n' "${HAVE[@]}" | grep '\.sha256$' || true)
+          if [ "${#SIDECARS[@]}" -gt 0 ]; then
+            if ! has SHA256SUMS; then
               NEED=true
               echo "need SHA256SUMS refresh (sidecars on Release, no aggregate)"
+            else
+              SUMTMP="$(mktemp -d)"
+              if ! gh release download "$TAG" -D "$SUMTMP" -p SHA256SUMS; then
+                echo "failed to download SHA256SUMS for staleness check"
+                exit 1
+              fi
+              for s in "${SIDECARS[@]}"; do
+                bin="${s%.sha256}"
+                if ! grep -Fq "  ${bin}" "$SUMTMP/SHA256SUMS"; then
+                  NEED=true
+                  echo "need SHA256SUMS refresh (missing entry for $bin)"
+                  break
+                fi
+              done
             fi
           fi
           echo "tauri matrix: $TAURI"
