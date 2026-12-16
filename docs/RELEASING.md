@@ -71,10 +71,12 @@ the workspace and demo versions, then runs the whole
 job: lint, tests, MSRV 1.100, no-panic, demos, hydration, rustdoc,
 supply-chain, coverage). Desktop builders (`desktop`, `desktop-gpui`) only
 upload Actions artifacts (read-only checkout). `publish-desktop` downloads
-them, fails if any expected Tauri/GPUI asset for the version is missing, then
-uploads to the GitHub Release. `crates` needs `publish-desktop` (and CI), so
-crates.io cannot finish before demos are complete. `docker` still needs only
-`validate` and `ci`. Then the `crates` job, on Rust 1.100:
+them, fails if any expected Tauri/GPUI asset for the version is missing, writes
+a SHA-256 sidecar per file plus `SHA256SUMS` (GNU `sha256sum` format, same
+idea as serenade / InterQuota), then uploads to the GitHub Release. `crates`
+needs `publish-desktop` (and CI), so crates.io cannot finish before demos are
+complete. `docker` still needs only `validate` and `ci`. Then the `crates` job,
+on Rust 1.100:
 
 1. runs `make publish-check` on the tag;
 2. runs `make/publish/publish-crates.sh publish` with the `CARGO_REGISTRY_TOKEN`
@@ -131,7 +133,7 @@ If a published **stable** Release is missing some Tauri or GPUI demos (for
 example after a partial run), use
 [`release-desktop.yml`](../.github/workflows/release-desktop.yml):
 **Actions → Release desktop →** set `tag` to the existing `vX.Y.Z`.
-Only numeric tags matching `vX.Y.Z` are accepted. Draft or prerelease *status*
+Only numeric tags matching `vX.Y.Z` are accepted. Draft or prerelease _status_
 on such a tag blocks the workflow until the Release is published stable.
 Tags like `v1.2.0-rc.1` fail the tag-format check even after you clear the
 prerelease flag: repair those with a local build and `gh release upload`.
@@ -140,6 +142,32 @@ The prepare job checks out `refs/tags/vX.Y.Z`, lists assets already on that
 Release, and builds **only** the missing legs. GPUI legs are skipped when the
 tag has no `demo-gpui` tree (pre-1.2.0), so Tauri-only backfill still uploads.
 Build jobs check out the same tag ref. The publish job re-reads the Release
-inventory and uploads only filenames that are still absent (no overwrite).
+inventory and uploads only filenames that are still absent (no overwrite), then
+refreshes `SHA256SUMS` from every `*.sha256` on the Release.
 It does not touch crates.io or Docker, and does not re-run the release CI gate
 (maintainer-trusted repair for a published tag).
+
+## Desktop asset names and checksums
+
+For version `X.Y.Z`, the Release attaches:
+
+| Kind           | Pattern                                                         |
+| -------------- | --------------------------------------------------------------- |
+| Leptos / Tauri | `rangular-demo-leptos-X.Y.Z-<platform>.{deb,AppImage,exe,dmg}`  |
+| GPUI           | `rangular-demo-gpui-X.Y.Z-<platform>[.exe]`                     |
+| Per file       | `<asset>.sha256` (`<hex>  <filename>`)                          |
+| Aggregate      | `SHA256SUMS` (concatenated sidecars; `sha256sum -c SHA256SUMS`) |
+
+Verify one file with `sha256sum -c rangular-demo-leptos-X.Y.Z-….sha256`.
+Against the aggregate, download that asset plus `SHA256SUMS` and run
+`sha256sum --ignore-missing -c SHA256SUMS` (confirm the intended name is
+`OK`; without `--ignore-missing`, missing siblings make the command fail).
+Checksums are SHA-256 only (not MD5).
+
+A full `release.yml` publish writes a sidecar for every expected binary.
+`Release desktop` backfill only hashes binaries it **uploads**; assets that
+already existed on the Release keep their prior sidecar (if any). Older
+uploads that never got a `.sha256` stay unverified until rebuilt or hashed
+in a later full release. If `SHA256SUMS` is missing or omits a sidecar that
+is already on the Release, a checksum-only dispatch refreshes the aggregate
+without rebuilding binaries.

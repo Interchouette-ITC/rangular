@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - macOS Tauri release builds install Homebrew LLVM so `trunk` /
   `arborium-sysroot` can compile for `wasm32-unknown-unknown` (Apple clang
   cannot).
+- Desktop Release assets use an explicit `rangular-demo-leptos-…` prefix
+  (alongside `rangular-demo-gpui-…`) and ship SHA-256 sidecars plus
+  `SHA256SUMS` for verification.
 
 ## [1.2.0] - 2026-12-15
 
