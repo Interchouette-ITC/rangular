@@ -136,6 +136,13 @@ jobs:
 
           NEED=false
           [ "$TAURI" != '[]' ] || [ "$GPUI" != '[]' ] && NEED=true
+          # Sidecars present but aggregate missing: refresh SHA256SUMS without rebuilds.
+          if ! has SHA256SUMS; then
+            if printf '%s\n' "${HAVE[@]}" | grep -q '\.sha256$'; then
+              NEED=true
+              echo "need SHA256SUMS refresh (sidecars on Release, no aggregate)"
+            fi
+          fi
           echo "tauri matrix: $TAURI"
           echo "gpui matrix: $GPUI"
           echo "need_publish=$NEED"
@@ -334,7 +341,10 @@ jobs:
       && needs.prepare.outputs.need_publish == 'true'
       && needs.desktop.result != 'cancelled'
       && needs.desktop-gpui.result != 'cancelled'
-      && (needs.desktop.result == 'success' || needs.desktop-gpui.result == 'success')
+      && (needs.desktop.result == 'success' || needs.desktop.result == 'skipped')
+      && (needs.desktop-gpui.result == 'success' || needs.desktop-gpui.result == 'skipped')
+      && (needs.desktop.result == 'success' || needs.desktop-gpui.result == 'success'
+          || (needs.desktop.result == 'skipped' && needs.desktop-gpui.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -354,14 +364,9 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
+          mkdir -p release-assets
           cd release-assets
-          ls -la
-          # SHA-256 sidecars for staged binaries (serenade / InterQuota style).
-          for f in *; do
-            [ -f "$f" ] || continue
-            case "$f" in *.sha256|SHA256SUMS) continue ;; esac
-            printf '%s  %s\n' "$(sha256sum "$f" | awk '{print $1}')" "$f" >"${f}.sha256"
-          done
+          ls -la || true
           # Fresh inventory at write time: never replace an asset that already exists.
           ASSET_NAMES="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort -u)" \
             || { echo "failed to list Release assets for $TAG"; exit 1; }
@@ -374,31 +379,52 @@ jobs:
             local n="$1"
             printf '%s\n' "${HAVE[@]}" | grep -Fxq "$n"
           }
-          UPLOAD=()
+          # Hash and upload only binaries that are not already on the Release.
+          # Retained rebuilds (e.g. linux .deb when only AppImage was missing) stay out
+          # of sidecars so SHA256SUMS keeps describing published bytes.
+          UPLOAD_BINS=()
           for f in *; do
             [ -f "$f" ] || continue
-            case "$f" in SHA256SUMS) continue ;; esac
+            case "$f" in *.sha256|SHA256SUMS) continue ;; esac
             if has "$f"; then
-              echo "skip upload (already on Release): $f"
+              echo "skip binary (already on Release): $f"
             else
-              UPLOAD+=("$f")
+              UPLOAD_BINS+=("$f")
             fi
           done
+          UPLOAD=()
+          for f in "${UPLOAD_BINS[@]+"${UPLOAD_BINS[@]}"}"; do
+            printf '%s  %s\n' "$(sha256sum "$f" | awk '{print $1}')" "$f" >"${f}.sha256"
+            UPLOAD+=("$f" "${f}.sha256")
+          done
           if [ "${#UPLOAD[@]}" -eq 0 ]; then
-            echo "nothing new to upload for $TAG"
+            echo "no new binaries to upload for $TAG"
           else
             # No --clobber: concurrent same-name upload must fail, not overwrite.
             gh release upload "$TAG" "${UPLOAD[@]}"
             echo "Uploaded: ${UPLOAD[*]}"
           fi
-          # Rebuild SHA256SUMS from every sidecar on the Release (partial backfill OK).
+          # Rebuild SHA256SUMS from Release sidecars + newly uploaded sidecars only.
           SUMDIR="$(mktemp -d)"
-          gh release download "$TAG" -D "$SUMDIR" -p '*.sha256' || true
-          cp -f ./*.sha256 "$SUMDIR"/ 2>/dev/null || true
+          SIDECAR_ON_RELEASE=0
+          printf '%s\n' "${HAVE[@]}" | grep -q '\.sha256$' && SIDECAR_ON_RELEASE=1 || true
+          if gh release download "$TAG" -D "$SUMDIR" -p '*.sha256'; then
+            :
+          elif [ "$SIDECAR_ON_RELEASE" -eq 0 ]; then
+            echo "no *.sha256 on Release yet (confirmed)"
+          else
+            echo "failed to download existing *.sha256; refusing to replace SHA256SUMS"
+            exit 1
+          fi
+          for f in "${UPLOAD_BINS[@]+"${UPLOAD_BINS[@]}"}"; do
+            cp -f "${f}.sha256" "$SUMDIR"/
+          done
           if compgen -G "$SUMDIR/*.sha256" > /dev/null; then
             (cd "$SUMDIR" && cat ./*.sha256 | sort -k2 > SHA256SUMS)
             gh release upload "$TAG" "$SUMDIR/SHA256SUMS" --clobber
             echo "Updated SHA256SUMS"
+          else
+            echo "no sidecars available; skip SHA256SUMS"
           fi
           echo "Full inventory:"
           gh release view "$TAG" --json assets --jq '.assets[].name' | sort

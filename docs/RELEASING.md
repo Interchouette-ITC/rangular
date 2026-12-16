@@ -158,5 +158,14 @@ For version `X.Y.Z`, the Release attaches:
 | Per file       | `<asset>.sha256` (`<hex>  <filename>`)                          |
 | Aggregate      | `SHA256SUMS` (concatenated sidecars; `sha256sum -c SHA256SUMS`) |
 
-Verify a download with `sha256sum -c rangular-demo-leptos-X.Y.Z-….sha256` or
-against `SHA256SUMS`. Checksums are SHA-256 only (not MD5).
+Verify one file with `sha256sum -c rangular-demo-leptos-X.Y.Z-….sha256`.
+Against the aggregate, download that asset plus `SHA256SUMS` and run
+`sha256sum --ignore-missing -c SHA256SUMS` (confirm the intended name is
+`OK`; without `--ignore-missing`, missing siblings make the command fail).
+Checksums are SHA-256 only (not MD5).
+
+A full `release.yml` publish writes a sidecar for every expected binary.
+`Release desktop` backfill only hashes binaries it **uploads**; assets that
+already existed on the Release keep their prior sidecar (if any). Older
+uploads that never got a `.sha256` stay unverified until rebuilt or hashed
+in a later full release.
