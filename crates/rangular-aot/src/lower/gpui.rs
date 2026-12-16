@@ -2512,16 +2512,16 @@ fn interaction_style_chain_with_bound_classes(
         let static_style = style_chain_from_decls(&static_decls);
         // StyleRefinement has no `.when`. Evaluate bound-class flags at paint time and
         // fold them with `if` inside one pseudo setter so static + bound styles merge.
+        // End the closure on the last `if` expression (no trailing `style`) so generated
+        // code does not trip `clippy::let_and_return` in consumer crates.
         let mut bound_lets = TokenStream::new();
-        let mut bound_ifs = TokenStream::new();
-        let mut has_bound = false;
+        let mut bound_styles: Vec<(syn::Ident, TokenStream)> = Vec::new();
         for (index, (name, ex)) in bound_classes.iter().enumerate() {
             let decls = sheet.decls_for_element_pseudo("", &[name.as_str()], false, None, pseudo);
             let style = style_chain_from_decls(&decls);
             if style.is_empty() {
                 continue;
             }
-            has_bound = true;
             let flag = syn::Ident::new(
                 &format!("__rangular_{method}_bound_{index}"),
                 proc_macro2::Span::call_site(),
@@ -2529,7 +2529,31 @@ fn interaction_style_chain_with_bound_classes(
             bound_lets.extend(quote! {
                 let #flag = host.eval_truthy_scoped(&#ex, #loop_scope);
             });
-            bound_ifs.extend(quote! {
+            bound_styles.push((flag, style));
+        }
+        if static_style.is_empty() && bound_styles.is_empty() {
+            continue;
+        }
+        let method = syn::Ident::new(method, proc_macro2::Span::call_site());
+        if bound_styles.is_empty() {
+            out.extend(quote! {
+                .#method(|style| {
+                    style #static_style
+                })
+            });
+            continue;
+        }
+        let mut prelude = TokenStream::new();
+        if !static_style.is_empty() {
+            prelude.extend(quote! {
+                let style = style #static_style;
+            });
+        }
+        let Some((last_flag, last_style)) = bound_styles.pop() else {
+            continue;
+        };
+        for (flag, style) in &bound_styles {
+            prelude.extend(quote! {
                 let style = if #flag {
                     style #style
                 } else {
@@ -2537,28 +2561,19 @@ fn interaction_style_chain_with_bound_classes(
                 };
             });
         }
-        if static_style.is_empty() && !has_bound {
-            continue;
-        }
-        let method = syn::Ident::new(method, proc_macro2::Span::call_site());
-        if has_bound {
-            out.extend(quote! {
-                .#method({
-                    #bound_lets
-                    move |style| {
-                        let style = style #static_style;
-                        #bound_ifs
+        out.extend(quote! {
+            .#method({
+                #bound_lets
+                move |style| {
+                    #prelude
+                    if #last_flag {
+                        style #last_style
+                    } else {
                         style
                     }
-                })
-            });
-        } else {
-            out.extend(quote! {
-                .#method(|style| {
-                    style #static_style
-                })
-            });
-        }
+                }
+            })
+        });
     }
     out
 }
@@ -4097,6 +4112,13 @@ mod tests {
         assert!(
             !compact.contains("style.when("),
             "StyleRefinement has no when: {}",
+            out.code
+        );
+        // Closure must end on the `if` expression (no trailing `style`) for clippy::let_and_return.
+        assert!(
+            compact.contains("if__rangular_hover_bound_0{")
+                && !compact.contains("}else{style};style}"),
+            "hover body must not let-and-return style: {}",
             out.code
         );
     }
