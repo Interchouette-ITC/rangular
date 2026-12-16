@@ -669,15 +669,16 @@ fn lower_element(
         tag,
         classes,
         kind,
-        is_text_input,
-        is_img,
-        is_kit,
+        surface,
         mut chain,
         img_element_id,
         id_attached,
         flex_tracks,
     } = prepare_element_chain(el, issues, scope, hoist, ctx, as_host)?;
     let class_refs: Vec<&str> = classes.iter().map(String::as_str).collect();
+    let is_kit = matches!(surface, ElementSurface::Kit);
+    let is_text_input = matches!(surface, ElementSurface::TextInput);
+    let is_img = matches!(surface, ElementSurface::Img);
 
     let disabled_expr = bound_prop_expr(&el.attrs, "disabled");
     let (needs_id, event_tokens, prop_tokens) =
@@ -729,21 +730,49 @@ fn lower_element(
     }
 }
 
-#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Copy)]
+enum ElementSurface {
+    Kit,
+    TextInput,
+    Img,
+    Other,
+}
+
 struct PreparedElement {
     tag: String,
     classes: Vec<String>,
     kind: ElementKind,
-    is_text_input: bool,
-    is_img: bool,
-    is_kit: bool,
+    surface: ElementSurface,
     chain: TokenStream,
     img_element_id: Option<String>,
     id_attached: bool,
     flex_tracks: Option<Vec<GridTrack>>,
 }
 
-#[allow(clippy::too_many_lines)]
+fn bound_class_expr_pairs(attrs: &[Attr], hoist: &mut HoistState) -> Vec<(String, TokenStream)> {
+    attrs
+        .iter()
+        .filter_map(|attr| match attr {
+            Attr::Class { name, expr, .. } => {
+                let ex = hoist.hoist_expr(expr);
+                Some((name.clone(), ex))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+const fn element_surface(kind: ElementKind) -> ElementSurface {
+    match kind {
+        ElementKind::Button | ElementKind::Switch => ElementSurface::Kit,
+        ElementKind::TextInput => ElementSurface::TextInput,
+        ElementKind::Img => ElementSurface::Img,
+        ElementKind::Checkbox | ElementKind::ColorInput | ElementKind::Other => {
+            ElementSurface::Other
+        }
+    }
+}
+
 fn prepare_element_chain(
     el: &Element,
     issues: &mut Vec<AotIssue>,
@@ -760,9 +789,8 @@ fn prepare_element_chain(
         return None;
     }
     let kind = element_kind(tag.as_str(), input_type);
-    let is_text_input = matches!(kind, ElementKind::TextInput);
-    let is_img = matches!(kind, ElementKind::Img);
-    let is_kit = matches!(kind, ElementKind::Button | ElementKind::Switch);
+    let surface = element_surface(kind);
+    let is_kit = matches!(surface, ElementSurface::Kit);
     let input_ty = (tag == "input").then_some(input_type);
     if let Some(sheet) = ctx.styles
         && !sheet.lenient
@@ -776,17 +804,7 @@ fn prepare_element_chain(
         as_host,
         input_ty,
     );
-    let bound_class_pairs: Vec<(String, TokenStream)> = el
-        .attrs
-        .iter()
-        .filter_map(|attr| match attr {
-            Attr::Class { name, expr, .. } => {
-                let ex = hoist.hoist_expr(expr);
-                Some((name.clone(), ex))
-            }
-            _ => None,
-        })
-        .collect();
+    let bound_class_pairs = bound_class_expr_pairs(&el.attrs, hoist);
     let interaction_style_tokens = if is_kit {
         TokenStream::new()
     } else {
@@ -808,18 +826,16 @@ fn prepare_element_chain(
         as_host,
         input_ty,
     );
-    let load_event = event_attr(&el.attrs, "load");
-    let error_event = event_attr(&el.attrs, "error");
-    let mut img_element_id: Option<String> = None;
+    let mut img_element_id = None;
     let chain =
         kit_control_chain(el, tag.as_str(), kind, scope, hoist, issues).unwrap_or_else(|| {
-            if is_img {
+            if matches!(surface, ElementSurface::Img) {
                 img_element_chain(
                     &el.attrs,
                     scope,
                     hoist,
-                    load_event,
-                    error_event,
+                    event_attr(&el.attrs, "load"),
+                    event_attr(&el.attrs, "error"),
                     &mut img_element_id,
                 )
             } else {
@@ -848,9 +864,7 @@ fn prepare_element_chain(
         tag,
         classes,
         kind,
-        is_text_input,
-        is_img,
-        is_kit,
+        surface,
         chain,
         img_element_id,
         id_attached,
