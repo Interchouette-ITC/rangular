@@ -193,7 +193,11 @@ mod tests {
             compile_template_with_backend(&component, temp.path(), rangular_aot::Backend::Gpui)
                 .unwrap();
         assert_eq!(name, "panel_view");
-        assert!(code.contains("gpui::div"), "{code}");
+        assert!(
+            code.contains("rangular::gpui::kit::button::Button::new"),
+            "{code}"
+        );
+        assert!(code.contains(".label"), "{code}");
         assert!(code.contains("rgb") || code.contains("px"), "{code}");
 
         fs::write(
@@ -211,7 +215,10 @@ mod tests {
             compile_template_with_backend(&component, temp.path(), rangular_aot::Backend::Gpui)
                 .unwrap();
         assert_eq!(name, "panel_view");
-        assert!(code.contains("gpui::div"), "{code}");
+        assert!(
+            code.contains("rangular::gpui::kit::button::Button::new"),
+            "{code}"
+        );
 
         #[cfg(unix)]
         {

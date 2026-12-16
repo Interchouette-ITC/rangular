@@ -34,6 +34,7 @@ fn main() {
     }
 
     emit_slot_ident_edges(&out_dir);
+    emit_kit_controls(&manifest, &out_dir);
     emit_shell_styles(&manifest, &out_dir);
 }
 
@@ -44,7 +45,7 @@ struct Spec {
     div_root: bool,
 }
 
-const SHELL_SPECS: [Spec; 15] = [
+const SHELL_SPECS: [Spec; 16] = [
     Spec {
         rust_fn: "demo_main",
         tag: "main",
@@ -100,6 +101,12 @@ const SHELL_SPECS: [Spec; 15] = [
         div_root: true,
     },
     Spec {
+        rust_fn: "demo_nav_link_selected",
+        tag: "a",
+        classes: &["demo__nav-link--selected"],
+        div_root: false,
+    },
+    Spec {
         rust_fn: "demo_panel",
         tag: "section",
         classes: &["demo__panel"],
@@ -153,7 +160,6 @@ fn emit_shell_styles(manifest: &Path, out_dir: &Path) {
          use gpui::div;\n\n",
     );
     emit_shell_spec_fns(&mut out, &sheet);
-    emit_nav_link_active(&mut out, &sheet);
 
     let rs_path = out_dir.join("shell_styles.rs");
     std::fs::write(&rs_path, out).unwrap_or_else(|err| {
@@ -177,35 +183,11 @@ fn emit_shell_spec_fns(out: &mut String, sheet: &GpuiStyleSheet) {
         } else {
             let _ = write!(
                 out,
-                "#[must_use]\npub fn {}<I: gpui::Styled>(base: I) -> I {{\n    base{chain}\n}}\n\n",
+                "#[must_use]\npub fn {}<I: gpui::Styled + gpui::InteractiveElement>(base: I) -> I {{\n    base{chain}\n}}\n\n",
                 spec.rust_fn
             );
         }
     }
-}
-
-fn emit_nav_link_active(out: &mut String, sheet: &GpuiStyleSheet) {
-    use rangular::aot::gpui_style_emit::style_chain_from_decls;
-    use rangular::aot::tokens_to_rust_source;
-    use rangular::css::{GpuiDecl, GpuiPseudo, GpuiTarget};
-
-    let hover_decls: Vec<&GpuiDecl> = sheet
-        .rules
-        .iter()
-        .filter(|rule| rule.pseudo == GpuiPseudo::Hover)
-        .filter(|rule| {
-            matches!(
-                &rule.target,
-                GpuiTarget::Class(c) if c.as_str() == "demo__nav-link"
-            )
-        })
-        .flat_map(|rule| rule.decls.iter())
-        .collect();
-    let hover_chain = tokens_to_rust_source(&style_chain_from_decls(&hover_decls));
-    let _ = write!(
-        out,
-        "#[must_use]\npub fn demo_nav_link_active<I: gpui::Styled>(base: I) -> I {{\n    base{hover_chain}\n}}\n\n"
-    );
 }
 
 /// Slot-ident edge cases: generated views must type-check under strict Clippy.
@@ -284,6 +266,34 @@ fn emit_slot_ident_edges(out_dir: &Path) {
             panic!("write {}: {err}", rs_path.display());
         });
     }
+}
+
+fn emit_kit_controls(manifest: &Path, out_dir: &Path) {
+    use rangular::css::compile_scss_to_gpui;
+
+    let fixture = manifest.join("fixtures/kit-controls");
+    let html_path = fixture.with_extension("html");
+    let scss_path = fixture.with_extension("scss");
+    let html = std::fs::read_to_string(&html_path).unwrap_or_else(|err| {
+        panic!("read {}: {err}", html_path.display());
+    });
+    let scss = std::fs::read_to_string(&scss_path).unwrap_or_else(|err| {
+        panic!("read {}: {err}", scss_path.display());
+    });
+    println!("cargo:rerun-if-changed={}", html_path.display());
+    println!("cargo:rerun-if-changed={}", scss_path.display());
+    let sheet = compile_scss_to_gpui(&scss);
+    assert!(sheet.ok(), "kit-controls.scss: {:?}", sheet.issues);
+    let aot = rangular::aot::compile_named_gpui_with_styles(
+        &html,
+        "fixtures/kit-controls.html",
+        "kit_controls_view",
+        Some(&sheet),
+    );
+    assert!(aot.ok(), "kit-controls.html: {:?}", aot.issues);
+    let rs_path = out_dir.join("kit_controls_view.rs");
+    std::fs::write(&rs_path, &aot.code)
+        .unwrap_or_else(|err| panic!("write {}: {err}", rs_path.display()));
 }
 
 fn compile_panel(components: &Path, out_dir: &Path, dir: &str, fn_name: &str) {

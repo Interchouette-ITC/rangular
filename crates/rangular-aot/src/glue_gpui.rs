@@ -6,6 +6,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use std::any::Any;
+
 use rangular_expr::{Expr, Host, PipeRegistry, Value, eval_with_pipes};
 use rangular_host::{EventPayload, LoopScope, for_implicit_value};
 
@@ -98,6 +100,136 @@ pub fn parse_style_color(raw: &str) -> Option<u32> {
         return Some(rgb);
     }
     css_named_color(s)
+}
+
+/// Parse a CSS color into a `gpui::rgba` payload (`0xRRGGBBAA`), keeping alpha.
+///
+/// Accepts every form of [`parse_style_color`] plus the alpha digits of
+/// `#rgba` / `#rrggbbaa`, and `rgb()` / `rgba()` / `hsl()` / `hsla()` with
+/// comma or space separators and an optional `/ alpha` (number or percent).
+/// Returns `None` for empty, `transparent`, or unrecognized input.
+#[must_use]
+pub fn parse_style_color_rgba(raw: &str) -> Option<u32> {
+    let s = raw.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("transparent") {
+        return None;
+    }
+    if let Some(rgba) = parse_hex_rgba_digits(s) {
+        return Some(rgba);
+    }
+    if let Some(rgba) = parse_color_function(s) {
+        return Some(rgba);
+    }
+    css_named_color(s).map(|rgb| (rgb << 8) | 0xff)
+}
+
+fn parse_hex_rgba_digits(raw: &str) -> Option<u32> {
+    let hex = raw.strip_prefix('#').unwrap_or(raw);
+    if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        3 => Some((expand_short_hex(hex, 3) << 8) | 0xff),
+        4 => Some(expand_short_hex(hex, 4)),
+        6 => Some((u32::from_str_radix(hex, 16).ok()? << 8) | 0xff),
+        8 => u32::from_str_radix(hex, 16).ok(),
+        _ => None,
+    }
+}
+
+fn parse_color_function(raw: &str) -> Option<u32> {
+    let lower = raw.to_ascii_lowercase();
+    let open = lower.find('(')?;
+    let name = lower[..open].trim();
+    let body = lower[open + 1..].strip_suffix(')')?;
+    let (channels, alpha) = match body.split_once('/') {
+        Some((channels, alpha)) => (channels, Some(alpha.trim())),
+        None => (body, None),
+    };
+    let mut parts: Vec<&str> = channels
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let alpha = match (alpha, parts.len()) {
+        (Some(alpha), 3) => alpha,
+        (None, 4) => parts.pop()?,
+        (None, 3) => "1",
+        _ => return None,
+    };
+    let alpha = parse_alpha_channel(alpha)?;
+    let [r, g, b] = match name {
+        "rgb" | "rgba" => [
+            parse_rgb_channel(parts[0])?,
+            parse_rgb_channel(parts[1])?,
+            parse_rgb_channel(parts[2])?,
+        ],
+        "hsl" | "hsla" => hsl_to_rgb(
+            parts[0]
+                .strip_suffix("deg")
+                .unwrap_or(parts[0])
+                .parse()
+                .ok()?,
+            parse_percent_fraction(parts[1])?,
+            parse_percent_fraction(parts[2])?,
+        )?,
+        _ => return None,
+    };
+    Some((r << 24) | (g << 16) | (b << 8) | alpha)
+}
+
+fn unit_byte(fraction: f32) -> Option<u32> {
+    if !fraction.is_finite() {
+        return None;
+    }
+    // Clamped to 0..=255 before the cast.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((fraction.clamp(0., 1.) * 255.).round() as u32)
+}
+
+fn parse_rgb_channel(raw: &str) -> Option<u32> {
+    match raw.strip_suffix('%') {
+        Some(pct) => unit_byte(pct.parse::<f32>().ok()? / 100.),
+        None => unit_byte(raw.parse::<f32>().ok()? / 255.),
+    }
+}
+
+fn parse_alpha_channel(raw: &str) -> Option<u32> {
+    match raw.strip_suffix('%') {
+        Some(pct) => unit_byte(pct.parse::<f32>().ok()? / 100.),
+        None => unit_byte(raw.parse().ok()?),
+    }
+}
+
+/// `50%` and bare `0.5` both mean one half (bare form matches `gpui::hsla`).
+fn parse_percent_fraction(raw: &str) -> Option<f32> {
+    let value = match raw.strip_suffix('%') {
+        Some(pct) => pct.parse::<f32>().ok()? / 100.,
+        None => raw.parse().ok()?,
+    };
+    value.is_finite().then_some(value.clamp(0., 1.))
+}
+
+fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> Option<[u32; 3]> {
+    if !hue.is_finite() {
+        return None;
+    }
+    let chroma = (1. - 2.0f32.mul_add(lightness, -1.).abs()) * saturation;
+    let sector = hue.rem_euclid(360.) / 60.;
+    let second = chroma * (1. - (sector % 2. - 1.).abs());
+    let (r, g, b) = match sector {
+        s if s < 1. => (chroma, second, 0.),
+        s if s < 2. => (second, chroma, 0.),
+        s if s < 3. => (0., chroma, second),
+        s if s < 4. => (0., second, chroma),
+        s if s < 5. => (second, 0., chroma),
+        _ => (chroma, 0., second),
+    };
+    let base = lightness - chroma / 2.;
+    Some([
+        unit_byte(r + base)?,
+        unit_byte(g + base)?,
+        unit_byte(b + base)?,
+    ])
 }
 
 /// Parse hex / named CSS colors; unrecognized input yields `0` (not gray).
@@ -308,6 +440,8 @@ pub struct GpuiHost<H: Host> {
     text_replace_owner: Rc<RefCell<Option<String>>>,
     /// Last `src` seen per img key for simulated `(load)` / `(error)`.
     img_lifecycle_src: Rc<RefCell<HashMap<String, String>>>,
+    /// Opaque slot for `rangular::gpui::on_action` (typed in the facade crate).
+    action_hook: Rc<RefCell<Option<Rc<dyn Any>>>>,
 }
 
 impl<H: Host> Clone for GpuiHost<H> {
@@ -319,6 +453,7 @@ impl<H: Host> Clone for GpuiHost<H> {
             entity_id: Rc::clone(&self.entity_id),
             text_replace_owner: Rc::clone(&self.text_replace_owner),
             img_lifecycle_src: Rc::clone(&self.img_lifecycle_src),
+            action_hook: Rc::clone(&self.action_hook),
         }
     }
 }
@@ -340,7 +475,19 @@ impl<H: Host> GpuiHost<H> {
             entity_id: Rc::new(Cell::new(None)),
             text_replace_owner: Rc::new(RefCell::new(None)),
             img_lifecycle_src: Rc::new(RefCell::new(HashMap::new())),
+            action_hook: Rc::new(RefCell::new(None)),
         }
+    }
+
+    /// Store an opaque action hook (used by `rangular::gpui::on_action`).
+    pub fn set_action_hook(&self, hook: Option<Rc<dyn Any>>) {
+        *self.action_hook.borrow_mut() = hook;
+    }
+
+    /// Read the opaque action hook (used by `rangular::gpui` dispatch).
+    #[must_use]
+    pub fn action_hook(&self) -> Option<Rc<dyn Any>> {
+        self.action_hook.borrow().clone()
     }
 
     /// Bind the owning GPUI entity so event handlers can request a redraw.
@@ -510,8 +657,14 @@ impl<H: Host> GpuiHost<H> {
 
     /// Invokes a handler expression, evaluating call args in `loop_scope`.
     pub fn emit_call_scoped(&self, name: &str, expr: &Expr, loop_scope: LoopScope<'_>) {
-        let args = call_args_scoped(self, expr, loop_scope);
+        let args = self.call_args_scoped(expr, loop_scope);
         self.emit_call(name, &args);
+    }
+
+    /// Evaluates handler call arguments in `loop_scope` (for `rangular::gpui` dispatch).
+    #[must_use]
+    pub fn call_args_scoped(&self, expr: &Expr, loop_scope: LoopScope<'_>) -> Vec<Value> {
+        call_args_scoped(self, expr, loop_scope)
     }
 
     /// Invokes a handler expression at root scope.
@@ -539,6 +692,22 @@ impl<H: Host> GpuiHost<H> {
         event_value: String,
         loop_scope: LoopScope<'_>,
     ) {
+        if self.apply_native_event_side_effects(expr, event_name, event_value, loop_scope) {
+            return;
+        }
+        self.emit_call_scoped(name, expr, loop_scope);
+    }
+
+    /// Banana writeback or `$event` setup. Returns `true` when the handler was
+    /// fully handled (banana set) and must not call the app hook / `Host::call`.
+    #[must_use]
+    pub fn apply_native_event_side_effects(
+        &self,
+        expr: &Expr,
+        event_name: &str,
+        event_value: String,
+        loop_scope: LoopScope<'_>,
+    ) -> bool {
         if let Some(path) = rangular_parser::banana_set_target(expr) {
             let value = match event_name {
                 "input" => Value::Str(event_value),
@@ -552,7 +721,7 @@ impl<H: Host> GpuiHost<H> {
                 event: &self.event,
             };
             let _ = scoped.set(path, value);
-            return;
+            return true;
         }
         let payload = EventPayload::from_dom(event_name, event_value);
         let event = Value::from(payload);
@@ -566,7 +735,7 @@ impl<H: Host> GpuiHost<H> {
             };
             let _ = scoped.set("$event", event);
         }
-        self.emit_call_scoped(name, expr, loop_scope);
+        false
     }
 
     /// Mutably borrows the inner host (controllers that need to notify GPUI).
@@ -749,6 +918,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rgba_and_hsl_hue_sectors() {
+        assert_eq!(parse_style_color_rgba("#12345"), None);
+        assert_eq!(parse_style_color_rgba("xyz(1, 2, 3)"), None);
+        assert_eq!(parse_percent_fraction("0.5"), Some(0.5));
+        assert!(hsl_to_rgb(f32::NAN, 0.5, 0.5).is_none());
+        assert_eq!(parse_style_color_rgba("hsl(nan 50% 50%)"), None);
+        assert_eq!(unit_byte(f32::INFINITY), None);
+        assert_eq!(unit_byte(f32::NAN), None);
+        // Hue sectors 3 / 4 / 5 (and wrap) for hsl_to_rgb arms.
+        assert_eq!(
+            parse_style_color_rgba("hsl(180deg 100% 50%)"),
+            Some(0x00ff_ffff)
+        );
+        assert_eq!(
+            parse_style_color_rgba("hsla(240, 100%, 50%, 1)"),
+            Some(0x0000_ffff)
+        );
+        assert_eq!(
+            parse_style_color_rgba("hsl(300 100% 50%)"),
+            Some(0xff00_ffff)
+        );
+        assert_eq!(
+            parse_style_color_rgba("hsl(360 100% 50%)"),
+            Some(0xff00_00ff)
+        );
+    }
+
     #[derive(Default)]
     struct Probe {
         visible: bool,
@@ -790,6 +987,17 @@ mod tests {
                 _ => Err(HostError::UnknownMember(name.into())),
             }
         }
+    }
+
+    #[test]
+    fn action_hook_slot_roundtrip() {
+        let host = GpuiHost::new(Probe::default());
+        assert!(host.action_hook().is_none());
+        host.set_action_hook(Some(std::rc::Rc::new(7_u8)));
+        let hook = host.action_hook().expect("hook");
+        assert_eq!(*hook.downcast_ref::<u8>().expect("u8"), 7);
+        host.set_action_hook(None);
+        assert!(host.action_hook().is_none());
     }
 
     #[test]

@@ -1,0 +1,21 @@
+<div class="kit-controls">
+  <button
+    id="kit-refresh"
+    class="kit-button"
+    icon="RefreshCw"
+    size="sm"
+    [loading]="busy"
+    [disabled]="disabled"
+    [title]="buttonTitle"
+    (click)="refresh()"
+  >Refresh</button>
+  <switch
+    id="kit-enabled"
+    label="Enabled"
+    size="sm"
+    [checked]="enabled"
+    [disabled]="disabled"
+    [title]="switchTitle"
+    (change)="setEnabled($event)"
+  ></switch>
+</div>

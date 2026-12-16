@@ -2,7 +2,7 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use rangular_css::{GpuiDecl, GpuiStyleSheet};
+use rangular_css::{GpuiDecl, GpuiPseudo, GpuiStyleSheet};
 
 /// Build a fluent style token chain for `tag` using `sheet` (and optional host/class context).
 ///
@@ -27,7 +27,10 @@ pub fn style_chain_for_element(
     as_host: bool,
     input_type: Option<&str>,
 ) -> TokenStream {
-    style_chain_for_element_with_tracks(sheet, tag, classes, as_host, input_type).0
+    let base = style_chain_for_element_with_tracks(sheet, tag, classes, as_host, input_type).0;
+    let interactions =
+        interaction_style_chain_for_element(sheet, tag, classes, as_host, input_type);
+    quote! { #base #interactions }
 }
 
 /// Style chain and optional flex-emulated grid tracks for mixed templates.
@@ -43,6 +46,42 @@ pub fn style_chain_for_element_with_tracks(
         return (TokenStream::new(), None);
     };
     style_chain_and_flex_tracks(&sheet.decls_for_element(tag, classes, as_host, input_type))
+}
+
+/// Interaction refinements for matching `:hover`, `:active` and `:focus` rules.
+#[must_use]
+pub fn interaction_style_chain_for_element(
+    sheet: Option<&GpuiStyleSheet>,
+    tag: &str,
+    classes: &[&str],
+    as_host: bool,
+    input_type: Option<&str>,
+) -> TokenStream {
+    let Some(sheet) = sheet else {
+        return TokenStream::new();
+    };
+    let mut out = TokenStream::new();
+    for (pseudo, method) in [
+        (GpuiPseudo::Hover, "hover"),
+        (GpuiPseudo::Active, "active"),
+        (GpuiPseudo::Focus, "focus"),
+    ] {
+        let decls = sheet.decls_for_element_pseudo(tag, classes, as_host, input_type, pseudo);
+        if decls.is_empty() {
+            continue;
+        }
+        let style = style_chain_from_decls(&decls);
+        if style.is_empty() {
+            continue;
+        }
+        let method = syn::Ident::new(method, proc_macro2::Span::call_site());
+        out.extend(quote! {
+            .#method(|style| {
+                style #style
+            })
+        });
+    }
+    out
 }
 
 /// Fluent chain for an explicit decl list (e.g. `:has` rule bodies).
@@ -228,25 +267,33 @@ pub fn report_unmapped_decls(decls: &[&GpuiDecl], issues: &mut Vec<crate::error:
     }
 }
 
-/// Push `RANG324` for `:hover` / `:focus` / `:active` rules that the GPUI
-/// emitter does not apply (strict builds only).
-pub fn report_unsupported_pseudos(
-    sheet: &GpuiStyleSheet,
+/// Like [`report_unmapped_decls`] for `:hover` / `:active` / `:focus` bodies.
+///
+/// Pseudo `z-index` is rejected: base `z-index` uses `gpui::deferred`, which
+/// interaction refinements cannot express yet.
+pub fn report_unmapped_interaction_decls(
+    decls: &[&GpuiDecl],
     issues: &mut Vec<crate::error::AotIssue>,
 ) {
-    use rangular_css::GpuiPseudo;
-    let mut seen = std::collections::BTreeSet::new();
-    for rule in &sheet.rules {
-        let label = match rule.pseudo {
-            GpuiPseudo::None => continue,
-            GpuiPseudo::Hover => ":hover",
-            GpuiPseudo::Focus => ":focus",
-            GpuiPseudo::Active => ":active",
-        };
-        if seen.insert(label) {
+    for decl in decls {
+        if decl.property == "z-index" {
             issues.push(crate::error::AotIssue::error(
                 "RANG324",
-                format!("GPUI style: pseudo `{label}` is not emitted"),
+                format!(
+                    "GPUI style: no mapping for `{}: {}` on :hover/:active/:focus",
+                    decl.property, decl.value
+                ),
+            ));
+            continue;
+        }
+        // `z-index` returns `Some(empty)` from `decl_tokens` and is handled above.
+        if decl_tokens(decl).is_none() {
+            issues.push(crate::error::AotIssue::error(
+                "RANG324",
+                format!(
+                    "GPUI style: no mapping for `{}: {}`",
+                    decl.property, decl.value
+                ),
             ));
         }
     }
@@ -433,6 +480,11 @@ fn decl_tokens_paint(prop: &str, value: &str) -> Option<TokenStream> {
             "center" => Some(quote! { .text_center() }),
             "left" | "start" => Some(quote! { .text_left() }),
             "right" | "end" => Some(quote! { .text_right() }),
+            _ => None,
+        },
+        "text-decoration" | "text-decoration-line" => match value.split_whitespace().next()? {
+            "underline" => Some(quote! { .underline() }),
+            "line-through" => Some(quote! { .line_through() }),
             _ => None,
         },
         "cursor" => match value {
@@ -742,12 +794,19 @@ fn box_shorthand_tokens(names: &BoxMethodNames<'_>, value: &str) -> Option<Token
 
 fn color_method(method: &str, value: &str) -> Option<TokenStream> {
     let ident = syn::Ident::new(method, proc_macro2::Span::call_site());
-    let rgb = crate::glue_gpui::parse_style_color(value)?;
-    // Clippy `unreadable_literal`: 0xHHH_HHHH style (8 hex digits + underscore).
-    let hex: TokenStream = format!("0x{:04x}_{:04x}", (rgb >> 16) & 0xffff, rgb & 0xffff)
+    let rgba = crate::glue_gpui::parse_style_color_rgba(value)?;
+    if rgba & 0xff == 0xff {
+        let rgb = rgba >> 8;
+        // Clippy `unreadable_literal`: 0xHHH_HHHH style (8 hex digits + underscore).
+        let hex: TokenStream = format!("0x{:04x}_{:04x}", (rgb >> 16) & 0xffff, rgb & 0xffff)
+            .parse()
+            .ok()?;
+        return Some(quote! { .#ident(gpui::rgb(#hex)) });
+    }
+    let hex: TokenStream = format!("0x{:04x}_{:04x}", rgba >> 16, rgba & 0xffff)
         .parse()
         .ok()?;
-    Some(quote! { .#ident(gpui::rgb(#hex)) })
+    Some(quote! { .#ident(gpui::rgba(#hex)) })
 }
 
 fn parse_px(value: &str) -> Option<f32> {
@@ -1272,8 +1331,37 @@ mod tests {
         let tokens = style_chain_for_reporting(Some(&sheet), "div", &[], false).to_string();
         assert!(tokens.contains("border_b"), "width must remain:\n{tokens}");
         assert!(
-            tokens.contains("border_color") && tokens.contains("0x0012_3456"),
-            "8-digit hex must emit RGB (alpha ignored):\n{tokens}"
+            tokens.contains("border_color")
+                && tokens.replace(' ', "").contains("gpui::rgba(0x1234_5678)"),
+            "8-digit hex must keep its alpha:\n{tokens}"
+        );
+    }
+
+    #[test]
+    fn text_decoration_maps_underline_and_line_through() {
+        let decl = |property: &str, value: &str| {
+            decl_tokens(&GpuiDecl {
+                property: property.into(),
+                value: value.into(),
+            })
+            .map(|t| t.to_string())
+        };
+        assert!(
+            decl("text-decoration", "underline dotted").is_some_and(|t| t.contains("underline"))
+        );
+        assert!(
+            decl("text-decoration-line", "line-through")
+                .is_some_and(|t| t.contains("line_through"))
+        );
+        assert!(decl("text-decoration", "overline").is_none());
+        let sheet = compile_scss_to_gpui("a:hover { text-decoration: underline; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let hover = interaction_style_chain_for_element(Some(&sheet), "a", &[], false, None)
+            .to_string()
+            .replace(' ', "");
+        assert!(
+            hover.contains(".hover(") && hover.contains("underline()"),
+            "{hover}"
         );
     }
 
@@ -1312,23 +1400,48 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_pseudos_report_rang324_once_each() {
+    fn interaction_pseudos_emit_gpui_refinements() {
         let sheet = compile_scss_to_gpui(
             "div:hover { color: #fff; } div:focus { color: #eee; } \
-             button:active { color: #ddd; } span:hover { color: #ccc; }",
+             button:active { color: #ddd; }",
         );
         assert!(sheet.ok(), "{:?}", sheet.issues);
+        let tokens = interaction_style_chain_for_element(Some(&sheet), "div", &[], false, None)
+            .to_string()
+            .replace(' ', "");
+        assert!(tokens.contains(".hover"), "{tokens}");
+        assert!(tokens.contains(".focus"), "{tokens}");
+        assert!(!tokens.contains(".active"), "{tokens}");
+        let button = interaction_style_chain_for_element(Some(&sheet), "button", &[], false, None)
+            .to_string()
+            .replace(' ', "");
+        assert!(button.contains(".active"), "{button}");
+    }
+
+    #[test]
+    fn interaction_z_index_only_emits_no_refinement() {
+        let sheet = compile_scss_to_gpui("div:hover { z-index: 10; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let tokens = interaction_style_chain_for_element(Some(&sheet), "div", &[], false, None);
+        assert!(
+            tokens.is_empty(),
+            "z-index has no fluent hover mapping: {tokens}"
+        );
         let mut issues = Vec::new();
-        report_unsupported_pseudos(&sheet, &mut issues);
-        let msgs: Vec<_> = issues
-            .iter()
-            .filter(|i| i.code == "RANG324")
-            .map(|i| i.message.as_str())
-            .collect();
-        assert_eq!(msgs.len(), 3, "{msgs:?}");
-        assert!(msgs.iter().any(|m| m.contains(":hover")), "{msgs:?}");
-        assert!(msgs.iter().any(|m| m.contains(":focus")), "{msgs:?}");
-        assert!(msgs.iter().any(|m| m.contains(":active")), "{msgs:?}");
+        let decls = sheet.decls_for_element_pseudo(
+            "div",
+            &[],
+            false,
+            None,
+            rangular_css::GpuiPseudo::Hover,
+        );
+        report_unmapped_interaction_decls(&decls, &mut issues);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.code == "RANG324" && i.message.contains("z-index")),
+            "{issues:?}"
+        );
     }
 
     #[test]
@@ -1453,14 +1566,34 @@ mod tests {
             digit_width.contains("border_b") && digit_width.contains("border_color"),
             "digit width must remain a width: {digit_width}"
         );
+    }
+
+    #[test]
+    fn transparent_colors_and_viewport_lengths_emit() {
         let eight = color_method("bg", "#11223344")
             .expect("8-digit hex")
             .to_string()
             .replace(' ', "");
-        assert!(
-            eight.contains("0x0011_2233") || eight.contains("0x11_2233"),
-            "{eight}"
-        );
+        assert!(eight.contains("gpui::rgba(0x1122_3344)"), "{eight}");
+        let opaque = color_method("bg", "#112233ff")
+            .expect("opaque 8-digit hex")
+            .to_string()
+            .replace(' ', "");
+        assert!(opaque.contains("gpui::rgb(0x0011_2233)"), "{opaque}");
+        let functional = |value: &str| {
+            color_method("bg", value)
+                .expect(value)
+                .to_string()
+                .replace(' ', "")
+        };
+        assert!(functional("rgba(255, 0, 0, 0.5)").contains("gpui::rgba(0xff00_0080)"));
+        assert!(functional("rgb(0 128 255 / 25%)").contains("gpui::rgba(0x0080_ff40)"));
+        assert!(functional("rgb(100%, 0%, 0%)").contains("gpui::rgb(0x00ff_0000)"));
+        assert!(functional("hsla(0, 0%, 50%, 0.08)").contains("gpui::rgba(0x8080_8014)"));
+        assert!(functional("hsl(120deg 100% 25%)").contains("gpui::rgb(0x0000_8000)"));
+        assert!(functional("#f008").contains("gpui::rgba(0xff00_0088)"));
+        assert!(color_method("bg", "rgba(1, 2)").is_none());
+        assert!(color_method("bg", "lab(50% 0 0)").is_none());
         let named_bg = color_method("bg", "red").expect("named").to_string();
         assert!(
             named_bg.contains("ff0000") || named_bg.contains("0x00ff_0000"),

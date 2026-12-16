@@ -23,7 +23,7 @@ impl DemoRoot {
                     .cursor_pointer()
                     .child(*label);
                 let link = if active {
-                    shell_styles::demo_nav_link_active(link)
+                    shell_styles::demo_nav_link_selected(link)
                 } else {
                     link
                 };

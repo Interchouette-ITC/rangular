@@ -13,7 +13,7 @@ rust-version.workspace = true
 
 [features]
 default = []
-## GPUI helpers: `once_slot`, `title_tooltip` (required for GPUI AOT `[title]` emit).
+## GPUI helpers: `once_slot`, `title_tooltip`, kit re-exports, `on_action`.
 gpui = ["dep:gpui"]
 
 [dependencies]
