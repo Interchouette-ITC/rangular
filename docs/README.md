@@ -121,12 +121,12 @@ them directly.
 ```toml
 [dependencies]
 leptos = { version = "0.8", features = ["csr"] } # or "ssr" / "hydrate"
-rangular = "1.2.0"
+rangular = "1.2.1"
 web-sys = { version = "0.3", features = ["Event", "MouseEvent", "HtmlInputElement"] }
 wasm-bindgen = "0.2"
 
 [build-dependencies]
-rangular-build = "1.2.0"
+rangular-build = "1.2.1"
 ```
 
 `web-sys` and `wasm-bindgen` are needed only when templates bind DOM events or
@@ -160,7 +160,7 @@ gpui = { package = "gpui-kit", version = "1" }
 rangular = { version = "1.2.0", features = ["gpui"] }
 
 [build-dependencies]
-rangular-build = "1.2.0"
+rangular-build = "1.2.1"
 ```
 
 ```rust
@@ -508,10 +508,10 @@ Use the [Quick start](#quick-start) dependencies:
 
 ```toml
 [dependencies]
-rangular = "1.2.0"
+rangular = "1.2.1"
 
 [build-dependencies]
-rangular-build = "1.2.0"
+rangular-build = "1.2.1"
 ```
 
 ### Cargo (git), for unreleased changes

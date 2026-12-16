@@ -5510,7 +5510,7 @@ checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "rangular"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "gpui-kit",
  "rangular-aot",
@@ -5524,7 +5524,7 @@ dependencies = [
 
 [[package]]
 name = "rangular-aot"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5538,7 +5538,7 @@ dependencies = [
 
 [[package]]
 name = "rangular-build"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "rangular-aot",
  "rangular-css",
@@ -5546,21 +5546,21 @@ dependencies = [
 
 [[package]]
 name = "rangular-css"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "grass",
 ]
 
 [[package]]
 name = "rangular-expr"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "rangular-host",
 ]
 
 [[package]]
 name = "rangular-host"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "rangular-expr",
  "regex",
@@ -5568,7 +5568,7 @@ dependencies = [
 
 [[package]]
 name = "rangular-macros"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5577,14 +5577,14 @@ dependencies = [
 
 [[package]]
 name = "rangular-parser"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "rangular-expr",
 ]
 
 [[package]]
 name = "rangular-runtime"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "rangular-aot",
  "rangular-expr",
