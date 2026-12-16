@@ -924,6 +924,9 @@ mod tests {
         assert_eq!(parse_style_color_rgba("xyz(1, 2, 3)"), None);
         assert_eq!(parse_percent_fraction("0.5"), Some(0.5));
         assert!(hsl_to_rgb(f32::NAN, 0.5, 0.5).is_none());
+        assert_eq!(parse_style_color_rgba("hsl(nan 50% 50%)"), None);
+        assert_eq!(unit_byte(f32::INFINITY), None);
+        assert_eq!(unit_byte(f32::NAN), None);
         // Hue sectors 3 / 4 / 5 (and wrap) for hsl_to_rgb arms.
         assert_eq!(
             parse_style_color_rgba("hsl(180deg 100% 50%)"),

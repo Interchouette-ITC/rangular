@@ -767,14 +767,10 @@ fn kit_control_chain(
     }
     let id = native_control_id(&el.attrs, tag, scope, hoist);
     let props = native_control_static_tokens(&el.attrs, kind, issues);
-    match kind {
-        ElementKind::Button => {
-            Some(quote! { rangular::gpui::kit::button::Button::new(#id) #props })
-        }
-        ElementKind::Switch => {
-            Some(quote! { rangular::gpui::kit::switch::Switch::new(#id) #props })
-        }
-        _ => None,
+    if matches!(kind, ElementKind::Button) {
+        Some(quote! { rangular::gpui::kit::button::Button::new(#id) #props })
+    } else {
+        Some(quote! { rangular::gpui::kit::switch::Switch::new(#id) #props })
     }
 }
 
@@ -901,61 +897,58 @@ fn native_control_static_tokens(
     if has_static_attr(attrs, "disabled") {
         tokens.push(quote! { .disabled(true) });
     }
-    match kind {
-        ElementKind::Button => {
-            if has_static_attr(attrs, "loading") {
-                tokens.push(quote! { .loading(true) });
-            }
-            if let Some(label) = static_attr_value(attrs, "label") {
-                let label = Literal::string(label);
-                tokens.push(quote! { .label(#label) });
-            }
-            if let Some(icon) = static_attr_value(attrs, "icon") {
-                if let Some(icon) = icon_variant(icon) {
-                    let icon = format_ident!("{icon}");
-                    tokens.push(quote! {
-                        .icon(rangular::gpui::kit::Icon::new(rangular::gpui::kit::IconName::#icon))
-                    });
-                } else {
-                    issues.push(AotIssue::error(
-                        "RANG411",
-                        format!("GPUI button has unsupported icon name `{icon}`"),
-                    ));
-                }
-            }
-            if let Some(size) = static_attr_value(attrs, "size") {
-                if let Some(size) = size_variant(size) {
-                    let size = format_ident!("{size}");
-                    tokens.push(quote! { .with_size(rangular::gpui::kit::Size::#size) });
-                } else {
-                    issues.push(AotIssue::error(
-                        "RANG411",
-                        format!("GPUI button has unsupported size `{size}`"),
-                    ));
-                }
+    if matches!(kind, ElementKind::Button) {
+        if has_static_attr(attrs, "loading") {
+            tokens.push(quote! { .loading(true) });
+        }
+        if let Some(label) = static_attr_value(attrs, "label") {
+            let label = Literal::string(label);
+            tokens.push(quote! { .label(#label) });
+        }
+        if let Some(icon) = static_attr_value(attrs, "icon") {
+            if let Some(icon) = icon_variant(icon) {
+                let icon = format_ident!("{icon}");
+                tokens.push(quote! {
+                    .icon(rangular::gpui::kit::Icon::new(rangular::gpui::kit::IconName::#icon))
+                });
+            } else {
+                issues.push(AotIssue::error(
+                    "RANG411",
+                    format!("GPUI button has unsupported icon name `{icon}`"),
+                ));
             }
         }
-        ElementKind::Switch => {
-            if let Some(label) = static_attr_value(attrs, "label") {
-                let label = Literal::string(label);
-                tokens.push(quote! { .label(#label) });
-            }
-            if has_static_attr(attrs, "checked") {
-                tokens.push(quote! { .checked(true) });
-            }
-            if let Some(size) = static_attr_value(attrs, "size") {
-                if let Some(size) = size_variant(size) {
-                    let size = format_ident!("{size}");
-                    tokens.push(quote! { .with_size(rangular::gpui::kit::Size::#size) });
-                } else {
-                    issues.push(AotIssue::error(
-                        "RANG411",
-                        format!("GPUI switch has unsupported size `{size}`"),
-                    ));
-                }
+        if let Some(size) = static_attr_value(attrs, "size") {
+            if let Some(size) = size_variant(size) {
+                let size = format_ident!("{size}");
+                tokens.push(quote! { .with_size(rangular::gpui::kit::Size::#size) });
+            } else {
+                issues.push(AotIssue::error(
+                    "RANG411",
+                    format!("GPUI button has unsupported size `{size}`"),
+                ));
             }
         }
-        _ => {}
+    }
+    if matches!(kind, ElementKind::Switch) {
+        if let Some(label) = static_attr_value(attrs, "label") {
+            let label = Literal::string(label);
+            tokens.push(quote! { .label(#label) });
+        }
+        if has_static_attr(attrs, "checked") {
+            tokens.push(quote! { .checked(true) });
+        }
+        if let Some(size) = static_attr_value(attrs, "size") {
+            if let Some(size) = size_variant(size) {
+                let size = format_ident!("{size}");
+                tokens.push(quote! { .with_size(rangular::gpui::kit::Size::#size) });
+            } else {
+                issues.push(AotIssue::error(
+                    "RANG411",
+                    format!("GPUI switch has unsupported size `{size}`"),
+                ));
+            }
+        }
     }
     quote! { #(#tokens)* }
 }
@@ -1080,35 +1073,31 @@ fn button_label_from_text_nodes(
     hoist: &mut HoistState,
 ) -> TokenStream {
     let loop_scope = scope_loop(scope);
-    if nodes.len() == 1 {
-        return match nodes[0] {
-            Node::Text(text, _) => {
-                let lit = Literal::string(text.trim());
-                quote! { .label(#lit) }
-            }
-            Node::Interpolation(expr, _) => {
-                let ex = hoist.hoist_expr(expr);
-                quote! { .label(host.prop_str_scoped(&#ex, #loop_scope)) }
-            }
-            _ => TokenStream::new(),
-        };
-    }
-    let mut parts = Vec::new();
-    for node in nodes {
-        match node {
-            Node::Text(text, _) => {
-                let lit = Literal::string(text.trim());
-                parts.push(quote! { #lit });
-            }
-            Node::Interpolation(expr, _) => {
-                let ex = hoist.hoist_expr(expr);
-                parts.push(quote! { host.prop_str_scoped(&#ex, #loop_scope) });
-            }
-            _ => {}
+    match nodes {
+        [Node::Text(text, _)] => {
+            let lit = Literal::string(text.trim());
+            quote! { .label(#lit) }
         }
-    }
-    quote! {
-        .label([#(#parts),*].concat())
+        [Node::Interpolation(expr, _)] => {
+            let ex = hoist.hoist_expr(expr);
+            quote! { .label(host.prop_str_scoped(&#ex, #loop_scope)) }
+        }
+        _ => {
+            let mut parts = Vec::new();
+            for node in nodes {
+                if let Node::Text(text, _) = node {
+                    let lit = Literal::string(text.trim());
+                    parts.push(quote! { #lit });
+                }
+                if let Node::Interpolation(expr, _) = node {
+                    let ex = hoist.hoist_expr(expr);
+                    parts.push(quote! { host.prop_str_scoped(&#ex, #loop_scope) });
+                }
+            }
+            quote! {
+                .label([#(#parts),*].concat())
+            }
+        }
     }
 }
 
@@ -1303,18 +1292,6 @@ fn div_tag_baseline(
         }
         "th" | "td" => {
             chain = quote! { #chain.flex_shrink_0() };
-        }
-        "button" => {
-            // Baseline only; panel SCSS overrides. occlude: own the hitbox.
-            chain = quote! {
-                #chain
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .border_1()
-                    .cursor_pointer()
-                    .occlude()
-            };
         }
         "input" if matches!(kind, ElementKind::ColorInput) => {
             chain = quote! {
@@ -1955,9 +1932,8 @@ fn collect_attr_bindings(
                 ));
             }
             Attr::Attribute { name, expr, .. } => {
-                if let Some(tokens) = data_attribute_tokens(name, expr, hoist, loop_scope) {
-                    out.prop_tokens.extend(tokens);
-                }
+                out.prop_tokens
+                    .extend(data_attribute_tokens(name, expr, hoist, loop_scope));
             }
             Attr::Static { .. } | Attr::Ref { .. } => {}
         }
@@ -3672,8 +3648,7 @@ mod tests {
             out.code
         );
         assert!(
-            compact.contains(".label(\"Refreshall\")")
-                || compact.contains(".label(\"Refresh all\")"),
+            compact.contains(".label(\"Refreshall\")"),
             "button text children must become .label: {}",
             out.code
         );
@@ -3804,6 +3779,45 @@ mod tests {
         assert!(
             out.issues.iter().any(|issue| {
                 issue.code == "RANG411" && issue.message.contains("unsupported size `huge`")
+            }),
+            "{:?}",
+            out.issues
+        );
+    }
+
+    #[test]
+    fn kit_nested_comment_keydown_swatch_and_switch_click() {
+        let parsed = parse(
+            r#"
+            <button type="button"><span>nested</span></button>
+            <button type="button"><!-- skip -->Go</button>
+            <button type="button" (click)="go()" (keydown)="nope()">x</button>
+            <button>{{ caption }}</button>
+            <switch [checked]="used" (click)="ignored()" (change)="setUsed($event)"></switch>
+            <div [attr.data-swatch]="swatch" [attr.data-foo]="x" [attr.data-accent]="accent"></div>
+            "#,
+            "kit-edges.html",
+        );
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "kit_edges_view");
+        let compact = out.code.replace(' ', "");
+        assert!(compact.contains("nested"), "{}", out.code);
+        assert!(compact.contains(".label(\"Go\")"), "{}", out.code);
+        assert!(
+            compact.contains(".label(host.prop_str_scoped"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains("parse_style_color")
+                && compact.contains(".bg(gpui::rgb")
+                && compact.contains(".text_color(gpui::rgb"),
+            "{}",
+            out.code
+        );
+        assert!(
+            out.issues.iter().any(|issue| {
+                issue.code == "RANG411" && issue.message.contains("does not map event (keydown)")
             }),
             "{:?}",
             out.issues

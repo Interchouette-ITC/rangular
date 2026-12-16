@@ -1524,7 +1524,7 @@ mod tests {
         assert!(opaque.contains("gpui::rgb(0x0011_2233)"), "{opaque}");
         let functional = |value: &str| {
             color_method("bg", value)
-                .unwrap_or_else(|| panic!("{value}"))
+                .expect(value)
                 .to_string()
                 .replace(' ', "")
         };
