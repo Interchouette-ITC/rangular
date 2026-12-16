@@ -217,12 +217,19 @@ jobs:
             demo-leptos -> target
 
       # Apple clang has no wasm32 target; arborium-sysroot needs a real wasm CC.
+      # Current Homebrew `llvm` has no x86_64-darwin bottle (source builds hang on
+      # macos-15-intel). Prefer `llvm@17`, which still ships Intel mac bottles.
       - name: Install LLVM for wasm C (macOS)
         if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
         run: |
-          brew install llvm
-          echo "CC_wasm32_unknown_unknown=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
-          echo "AR_wasm32_unknown_unknown=$(brew --prefix llvm)/bin/llvm-ar" >> "$GITHUB_ENV"
+          set -euo pipefail
+          brew install --force-bottle llvm@17
+          LLVM_PREFIX="$(brew --prefix llvm@17)"
+          echo "CC_wasm32_unknown_unknown=${LLVM_PREFIX}/bin/clang" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=${LLVM_PREFIX}/bin/llvm-ar" >> "$GITHUB_ENV"
 
       - name: Install trunk
         run: cargo install --locked trunk --version 0.21.14
