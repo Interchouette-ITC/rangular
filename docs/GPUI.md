@@ -23,11 +23,11 @@ subset described in [`SPEC.md`](SPEC.md).
 
 ## When to use GPUI vs Leptos
 
-| Need | Backend |
-| --- | --- |
-| Browser, wasm, Trunk, SSR, hydration | **Leptos** (default) |
-| Tauri webview desktop | **Leptos** inside the webview (see [README](README.md#shipping-a-desktop-app-with-rangular)) |
-| Native GPU window (no DOM) | **GPUI** (`Backend::Gpui`) |
+| Need                                 | Backend                                                                                      |
+| ------------------------------------ | -------------------------------------------------------------------------------------------- |
+| Browser, wasm, Trunk, SSR, hydration | **Leptos** (default)                                                                         |
+| Tauri webview desktop                | **Leptos** inside the webview (see [README](README.md#shipping-a-desktop-app-with-rangular)) |
+| Native GPU window (no DOM)           | **GPUI** (`Backend::Gpui`)                                                                   |
 
 GPUI apps do not use `wasm-bindgen`, `web-sys`, or document/head templates.
 SSR, hydration, and `<head>` compilation are **Leptos-only** ([`SPEC.md`](SPEC.md)).
@@ -87,9 +87,11 @@ rangular-build = "1.2.0"
 ```
 
 From a checkout or unreleased git tip, use path or git deps instead of the
-version pins above. Select `Backend::Gpui` in `build.rs`. A generated `[title]`
-calls `rangular::gpui::title_tooltip`; without `features = ["gpui"]` rustc
-reports E0433 and names the missing feature.
+version pins above. Select `Backend::Gpui` in `build.rs`. A generic generated
+`[title]` / `title` always go through `rangular::gpui::title_tooltip` (kit
+`Tooltip`). On Kit button/switch the control is wrapped in a `div` that carries
+that tooltip, because kit only exposes `.tooltip(SharedString)`. Requires
+`features = ["gpui"]`.
 
 You do **not** need Leptos, `web-sys`, or Trunk for a GPUI-only app.
 
@@ -202,47 +204,56 @@ host.bind_entity_id(cx.entity_id().as_u64()); // after cx.new(...)
 Same `.html` as the web; different lowering. **Partial** means supported with
 platform differences. **Leptos-only** is rejected or N/A on GPUI.
 
-| Construct | Leptos | GPUI |
-| --- | --- | --- |
-| Text / `{{ expr }}` | yes | yes |
-| Elements | HTML tags | `gpui::div` (special cases: `input`, `img`) |
-| `@if` / `@else` | `<Show>` | branch `IntoElement` / `gpui::Empty` (no empty wrapper gap) |
-| `@for` | `<For>` | `.children` from `Host::eval_list`; track key for element ids |
-| `(click)` | DOM | `.on_click` + `GpuiHost` |
-| `(input)` + banana `[(value)]` on text inputs | DOM | focusable div + keydown + `$bananaSet` |
-| `(change)` + banana `[(checked)]` on checkbox | DOM | click toggle + `$bananaSet` |
-| `(load)` / `(error)` / `(focus)` | DOM | parsed; wire is minimal or host-driven |
-| Other `(event)` names on elements | DOM | **compile error** `RANG411` |
-| `[value]` / `[disabled]` / `[checked]` | DOM | mapped (text/color/checkbox semantics) |
-| `[title]` | DOM | `.tooltip` with host string |
-| `[placeholder]` | DOM | muted child text (with `[value]`: when empty) |
-| `[style.width]` / `[style.height]` (and min/max; `.px` / `.%` / `.vw` / `.vh` / `.em` / `.rem`) | DOM | length → `gpui::px` / `gpui::relative` (`em`/`rem` × 16; `%`/`vw`/`vh` are **parent-relative** fractions today, not window viewport); bare unknown / non-finite skip (not `px(0)`) |
-| `[style.color]` / `[style.background]` / `[style.background-color]` | DOM | `.text_color` / `.bg` via `parse_style_color` (hex + CSS named colors; Angular unit suffixes ignored; 8-digit `#RRGGBBAA` keeps RGB and discards alpha today) |
-| Other `[style.*]` props/units (e.g. `[style.opacity]`, `[style.height.pt]`) | DOM | **`RANG411`** (not applied) |
-| `input type="password"` | DOM | **`RANG411`**; use a native masked control + `once_slot` |
-| `input type="color"` | OS picker | **Partial:** kit `ColorPicker` in demo shell |
-| `[src]` on `img` | DOM | `gpui::img` + asset path |
-| Pipes | yes | yes |
-| `rg-content` / named slots | `Children` | `Fn(&str, usize, &str) -> AnyElement` factories + optional `*Slots` struct |
-| `ng-template` / `*ngTemplateOutlet` | yes | yes; bad ref → `RANG402` |
-| Component SCSS / `:host` | CSSOM file | fluent builders at AOT |
-| Document / `<head>` / SSR / hydration | yes | **Leptos-only** (`RANG410` if head mode) |
+| Construct                                                                                       | Leptos          | GPUI                                                                                                                                                                               |
+| ----------------------------------------------------------------------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Text / `{{ expr }}`                                                                             | yes             | yes                                                                                                                                                                                |
+| Elements                                                                                        | HTML tags       | `gpui::div` (special cases: `input`, `img`, Kit `button` and `switch`)                                                                                                             |
+| `@if` / `@else`                                                                                 | `<Show>`        | branch `IntoElement` / `gpui::Empty` (no empty wrapper gap)                                                                                                                        |
+| `@for`                                                                                          | `<For>`         | `.children` from `Host::eval_list`; track key for element ids                                                                                                                      |
+| `(click)`                                                                                       | DOM             | `.on_click` + `GpuiHost`                                                                                                                                                           |
+| `(input)` + banana `[(value)]` on text inputs                                                   | DOM             | focusable div + keydown + `$bananaSet`                                                                                                                                             |
+| `(change)` + banana `[(checked)]` on checkbox or Kit switch                                     | DOM             | click toggle + `$bananaSet`                                                                                                                                                        |
+| `(load)` / `(error)` / `(focus)`                                                                | DOM             | parsed; wire is minimal or host-driven                                                                                                                                             |
+| Other `(event)` names on elements                                                               | DOM             | **compile error** `RANG411`                                                                                                                                                        |
+| `[value]` / `[disabled]` / `[checked]`                                                          | DOM             | mapped (text/color/checkbox and Kit switch semantics)                                                                                                                              |
+| `[title]`                                                                                       | DOM             | `title_tooltip` everywhere (Kit button/switch: wrapper `div`)                                                                                                                      |
+| Kit `<button>` / `<switch>`                                                                     | n/a (GPUI-only) | gpui-kit controls (`label`, `icon`, `size`, `loading`, `disabled`, `checked`, click/change)                                                                                        |
+| `[placeholder]`                                                                                 | DOM             | muted child text (with `[value]`: when empty)                                                                                                                                      |
+| `[style.width]` / `[style.height]` (and min/max; `.px` / `.%` / `.vw` / `.vh` / `.em` / `.rem`) | DOM             | length → `gpui::px` / `gpui::relative` (`em`/`rem` × 16; `%`/`vw`/`vh` are **parent-relative** fractions today, not window viewport); bare unknown / non-finite skip (not `px(0)`) |
+| `[style.color]` / `[style.background]` / `[style.background-color]`                             | DOM             | `.text_color` / `.bg` via `parse_style_color` (hex + CSS named colors; Angular unit suffixes ignored; 8-digit `#RRGGBBAA` keeps RGB and discards alpha today)                      |
+| Other `[style.*]` props/units (e.g. `[style.opacity]`, `[style.height.pt]`)                     | DOM             | **`RANG411`** (not applied)                                                                                                                                                        |
+| `input type="password"`                                                                         | DOM             | **`RANG411`**; use a native masked control + `once_slot`                                                                                                                           |
+| `input type="color"`                                                                            | OS picker       | **Partial:** kit `ColorPicker` in demo shell                                                                                                                                       |
+| `[src]` on `img`                                                                                | DOM             | `gpui::img` + asset path                                                                                                                                                           |
+| Pipes                                                                                           | yes             | yes                                                                                                                                                                                |
+| `rg-content` / named slots                                                                      | `Children`      | `Fn(&str, usize, &str) -> AnyElement` factories + optional `*Slots` struct                                                                                                         |
+| `ng-template` / `*ngTemplateOutlet`                                                             | yes             | yes; bad ref → `RANG402`                                                                                                                                                           |
+| Component SCSS / `:host`                                                                        | CSSOM file      | fluent builders at AOT                                                                                                                                                             |
+| Document / `<head>` / SSR / hydration                                                           | yes             | **Leptos-only** (`RANG410` if head mode)                                                                                                                                           |
 
 The [`demo-gpui`](../demo-gpui/) panels exercise this matrix against shared
 `demo-leptos` templates.
+
+Generated Kit `<button>` controls accept `icon`, `label`, `size`, `loading`,
+`disabled`, and `title`; plain text / `{{ … }}` children become `.label(…)`.
+`<switch>` is GPUI-only: it accepts `label`, `size`, `checked`, `disabled`, and
+`title`, and rejects element children (use `label`). Control sizes are `xs`,
+`sm`, `md`, and `lg`. Kit controls keep kit hover/active/disabled theming; SCSS
+`:hover` / `:active` / `:focus` refinements apply to ordinary elements, not to
+Kit button/switch. Apps that use Kit icons must initialize gpui-kit `Assets`.
 
 ## Compile-time diagnostics
 
 These appear when AOT **fails** on a template. They are not runtime bugs in a
 working build.
 
-| Code | Meaning | What you do |
-| --- | --- | --- |
-| **RANG410** | GPUI backend used with **head/document** compile mode | Use Leptos for `<head>` / SSR document templates. Normal GPUI apps never hit this. |
-| **RANG411** | Unsupported GPUI event/control/property/style (e.g. `(keyup)`, `[style.opacity]`, `input type="password"`) | Use a supported binding, or a native control via `rangular::gpui::once_slot` (feature `gpui`). |
-| **RANG324** | Strict SCSS: property/pseudo accepted in IR but not emitted (e.g. `overflow-y`, `:hover`) | Drop the rule, switch to best-effort sheets, or extend emit. |
-| **RANG402** | `*ngTemplateOutlet` references `ng-template` **#name** that does not exist | Fix the template ref (typo or missing `<ng-template #name>`). |
-| **RANG301+** | SCSS/CSS parse or unsupported selector/property | See [`GPUI-SCSS.md`](GPUI-SCSS.md); use `compile_scss_to_gpui_best_effort` for demo-grade sheets. |
+| Code         | Meaning                                                                                                    | What you do                                                                                       |
+| ------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| **RANG410**  | GPUI backend used with **head/document** compile mode                                                      | Use Leptos for `<head>` / SSR document templates. Normal GPUI apps never hit this.                |
+| **RANG411**  | Unsupported GPUI event/control/property/style (e.g. `(keyup)`, `[style.opacity]`, `input type="password"`) | Use a supported binding, or a native control via `rangular::gpui::once_slot` (feature `gpui`).    |
+| **RANG324**  | Strict SCSS: declaration accepted in IR but not emitted (e.g. `overflow-y` in a `:hover` rule)             | Drop the declaration, switch to best-effort sheets, or extend emit.                               |
+| **RANG402**  | `*ngTemplateOutlet` references `ng-template` **#name** that does not exist                                 | Fix the template ref (typo or missing `<ng-template #name>`).                                     |
+| **RANG301+** | SCSS/CSS parse or unsupported selector/property                                                            | See [`GPUI-SCSS.md`](GPUI-SCSS.md); use `compile_scss_to_gpui_best_effort` for demo-grade sheets. |
 
 If `demo-gpui` / your `build.rs` succeeds, your templates do not trigger these
 errors.

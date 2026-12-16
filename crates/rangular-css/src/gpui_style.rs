@@ -76,9 +76,22 @@ impl GpuiStyleSheet {
         as_host: bool,
         input_type: Option<&str>,
     ) -> Vec<&GpuiDecl> {
+        self.decls_for_element_pseudo(tag, classes, as_host, input_type, GpuiPseudo::None)
+    }
+
+    /// Like [`Self::decls_for_element`], for one GPUI interaction pseudo-state.
+    #[must_use]
+    pub fn decls_for_element_pseudo(
+        &self,
+        tag: &str,
+        classes: &[&str],
+        as_host: bool,
+        input_type: Option<&str>,
+        pseudo: GpuiPseudo,
+    ) -> Vec<&GpuiDecl> {
         let mut matched: Vec<(u8, usize, &GpuiDecl)> = Vec::new();
         for (source_idx, rule) in self.rules.iter().enumerate() {
-            if rule.pseudo != GpuiPseudo::None {
+            if rule.pseudo != pseudo {
                 continue;
             }
             let specificity = match &rule.target {
@@ -903,6 +916,36 @@ mod tests {
             sheet.decls_for("div", &["color-field"], false).len(),
             0,
             "subject without :has must stay unstyled"
+        );
+    }
+
+    #[test]
+    fn pseudo_declarations_keep_specificity_and_source_order() {
+        let sheet = compile_scss_to_gpui(
+            r"
+            div:hover { color: #111111; }
+            .item:hover { color: #222222; }
+            .item:hover { background: #333333; }
+            .item:focus { color: #444444; }
+            ",
+        );
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let hover =
+            sheet.decls_for_element_pseudo("div", &["item"], false, None, GpuiPseudo::Hover);
+        assert_eq!(
+            hover
+                .iter()
+                .map(|decl| decl.value.as_str())
+                .collect::<Vec<_>>(),
+            ["#111111", "#222222", "#333333"]
+        );
+        let focus =
+            sheet.decls_for_element_pseudo("div", &["item"], false, None, GpuiPseudo::Focus);
+        assert_eq!(focus.len(), 1);
+        assert_eq!(focus[0].value, "#444444");
+        assert_eq!(
+            sheet.decls_for_element("div", &["item"], false, None),
+            Vec::<&GpuiDecl>::new()
         );
     }
 

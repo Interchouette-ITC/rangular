@@ -121,6 +121,12 @@ body {
   background: var(--app-surface-hover);
 }
 
+.demo__nav-link--selected {
+  color: #fff;
+  border-color: var(--app-accent);
+  background: var(--app-surface-hover);
+}
+
 .demo__randomize {
   margin-top: 0.75rem;
   padding: 0.45rem 0.9rem;

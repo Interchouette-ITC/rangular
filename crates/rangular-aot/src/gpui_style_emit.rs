@@ -2,7 +2,7 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use rangular_css::{GpuiDecl, GpuiStyleSheet};
+use rangular_css::{GpuiDecl, GpuiPseudo, GpuiStyleSheet};
 
 /// Build a fluent style token chain for `tag` using `sheet` (and optional host/class context).
 ///
@@ -27,7 +27,10 @@ pub fn style_chain_for_element(
     as_host: bool,
     input_type: Option<&str>,
 ) -> TokenStream {
-    style_chain_for_element_with_tracks(sheet, tag, classes, as_host, input_type).0
+    let base = style_chain_for_element_with_tracks(sheet, tag, classes, as_host, input_type).0;
+    let interactions =
+        interaction_style_chain_for_element(sheet, tag, classes, as_host, input_type);
+    quote! { #base #interactions }
 }
 
 /// Style chain and optional flex-emulated grid tracks for mixed templates.
@@ -43,6 +46,42 @@ pub fn style_chain_for_element_with_tracks(
         return (TokenStream::new(), None);
     };
     style_chain_and_flex_tracks(&sheet.decls_for_element(tag, classes, as_host, input_type))
+}
+
+/// Interaction refinements for matching `:hover`, `:active` and `:focus` rules.
+#[must_use]
+pub fn interaction_style_chain_for_element(
+    sheet: Option<&GpuiStyleSheet>,
+    tag: &str,
+    classes: &[&str],
+    as_host: bool,
+    input_type: Option<&str>,
+) -> TokenStream {
+    let Some(sheet) = sheet else {
+        return TokenStream::new();
+    };
+    let mut out = TokenStream::new();
+    for (pseudo, method) in [
+        (GpuiPseudo::Hover, "hover"),
+        (GpuiPseudo::Active, "active"),
+        (GpuiPseudo::Focus, "focus"),
+    ] {
+        let decls = sheet.decls_for_element_pseudo(tag, classes, as_host, input_type, pseudo);
+        if decls.is_empty() {
+            continue;
+        }
+        let style = style_chain_from_decls(&decls);
+        if style.is_empty() {
+            continue;
+        }
+        let method = syn::Ident::new(method, proc_macro2::Span::call_site());
+        out.extend(quote! {
+            .#method(|style| {
+                style #style
+            })
+        });
+    }
+    out
 }
 
 /// Fluent chain for an explicit decl list (e.g. `:has` rule bodies).
@@ -223,30 +262,6 @@ pub fn report_unmapped_decls(decls: &[&GpuiDecl], issues: &mut Vec<crate::error:
                     "GPUI style: no mapping for `{}: {}`",
                     decl.property, decl.value
                 ),
-            ));
-        }
-    }
-}
-
-/// Push `RANG324` for `:hover` / `:focus` / `:active` rules that the GPUI
-/// emitter does not apply (strict builds only).
-pub fn report_unsupported_pseudos(
-    sheet: &GpuiStyleSheet,
-    issues: &mut Vec<crate::error::AotIssue>,
-) {
-    use rangular_css::GpuiPseudo;
-    let mut seen = std::collections::BTreeSet::new();
-    for rule in &sheet.rules {
-        let label = match rule.pseudo {
-            GpuiPseudo::None => continue,
-            GpuiPseudo::Hover => ":hover",
-            GpuiPseudo::Focus => ":focus",
-            GpuiPseudo::Active => ":active",
-        };
-        if seen.insert(label) {
-            issues.push(crate::error::AotIssue::error(
-                "RANG324",
-                format!("GPUI style: pseudo `{label}` is not emitted"),
             ));
         }
     }
@@ -1312,23 +1327,22 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_pseudos_report_rang324_once_each() {
+    fn interaction_pseudos_emit_gpui_refinements() {
         let sheet = compile_scss_to_gpui(
             "div:hover { color: #fff; } div:focus { color: #eee; } \
-             button:active { color: #ddd; } span:hover { color: #ccc; }",
+             button:active { color: #ddd; }",
         );
         assert!(sheet.ok(), "{:?}", sheet.issues);
-        let mut issues = Vec::new();
-        report_unsupported_pseudos(&sheet, &mut issues);
-        let msgs: Vec<_> = issues
-            .iter()
-            .filter(|i| i.code == "RANG324")
-            .map(|i| i.message.as_str())
-            .collect();
-        assert_eq!(msgs.len(), 3, "{msgs:?}");
-        assert!(msgs.iter().any(|m| m.contains(":hover")), "{msgs:?}");
-        assert!(msgs.iter().any(|m| m.contains(":focus")), "{msgs:?}");
-        assert!(msgs.iter().any(|m| m.contains(":active")), "{msgs:?}");
+        let tokens = interaction_style_chain_for_element(Some(&sheet), "div", &[], false, None)
+            .to_string()
+            .replace(' ', "");
+        assert!(tokens.contains(".hover"), "{tokens}");
+        assert!(tokens.contains(".focus"), "{tokens}");
+        assert!(!tokens.contains(".active"), "{tokens}");
+        let button = interaction_style_chain_for_element(Some(&sheet), "button", &[], false, None)
+            .to_string()
+            .replace(' ', "");
+        assert!(button.contains(".active"), "{button}");
     }
 
     #[test]

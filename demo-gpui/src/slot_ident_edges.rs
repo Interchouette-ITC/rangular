@@ -1,9 +1,10 @@
-//! Consumer compile gate for projection slot and style binding edges.
+//! Consumer compile gate for projection slots, style bindings and Kit controls.
 //!
 //! Generated views are included so `make demo-gpui-check` (strict Clippy)
 //! type-checks digit stems, keywords, reserved `children`, collisions, three
 //! numeric fields, digit-adjacent selects, many-slot Slots API,
-//! bare `[style.width]`, `[title]`, and `[placeholder]`.
+//! bare `[style.width]`, `[title]`, `[placeholder]`, generated Kit controls,
+//! and interaction pseudo styles.
 
 use gpui::prelude::*;
 use rangular::aot::GpuiHost;
@@ -53,6 +54,7 @@ include!(concat!(
     env!("OUT_DIR"),
     "/rangular/slot_edge_placeholder_view.rs"
 ));
+include!(concat!(env!("OUT_DIR"), "/rangular/kit_controls_view.rs"));
 
 struct EmptyHost;
 
@@ -138,6 +140,7 @@ pub fn typecheck_slot_ident_edges() -> gpui::AnyElement {
 
     let _ = slot_edge_title_view(&host);
     let _ = slot_edge_placeholder_view(&host);
+    let _ = kit_controls_view(&host);
     slot_edge_bare_width_view(&host).into_any_element()
 }
 

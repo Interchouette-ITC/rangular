@@ -15,9 +15,9 @@ use rangular_parser::{
 use crate::error::{AotIssue, EmitResult, EmitTokens};
 use crate::expr_quote::expr_tokens;
 use crate::gpui_style_emit::{
-    GridTrack, style_chain_for_element_with_tracks, style_chain_for_reporting,
-    style_chain_from_decls, style_font_size_px, style_has_padding, width_is_full,
-    wrap_child_for_track, z_index_priority,
+    GridTrack, interaction_style_chain_for_element, style_chain_for_element_with_tracks,
+    style_chain_for_reporting, style_chain_from_decls, style_font_size_px, style_has_padding,
+    width_is_full, wrap_child_for_track, z_index_priority,
 };
 
 struct Scope<'src> {
@@ -171,9 +171,6 @@ pub fn emit_gpui_tokens_with_styles(
                 tokens: TokenStream::new(),
                 issues,
             };
-        }
-        if !sheet.lenient {
-            crate::gpui_style_emit::report_unsupported_pseudos(sheet, &mut issues);
         }
     }
     let templates: HashMap<String, Vec<Node>> =
@@ -621,6 +618,26 @@ fn reject_unsupported_input(
     false
 }
 
+fn report_unmapped_element_decls(
+    sheet: &GpuiStyleSheet,
+    tag: &str,
+    classes: &[&str],
+    as_host: bool,
+    input_type: Option<&str>,
+    issues: &mut Vec<AotIssue>,
+) {
+    let decls = sheet.decls_for_element(tag, classes, as_host, input_type);
+    crate::gpui_style_emit::report_unmapped_decls(&decls, issues);
+    for pseudo in [
+        rangular_css::GpuiPseudo::Hover,
+        rangular_css::GpuiPseudo::Active,
+        rangular_css::GpuiPseudo::Focus,
+    ] {
+        let decls = sheet.decls_for_element_pseudo(tag, classes, as_host, input_type, pseudo);
+        crate::gpui_style_emit::report_unmapped_decls(&decls, issues);
+    }
+}
+
 fn lower_element(
     el: &Element,
     issues: &mut Vec<AotIssue>,
@@ -655,54 +672,52 @@ fn lower_element(
     if let Some(sheet) = ctx.styles
         && !sheet.lenient
     {
-        let decls = sheet.decls_for_element(tag, &class_refs, as_host, input_ty);
-        crate::gpui_style_emit::report_unmapped_decls(&decls, issues);
+        report_unmapped_element_decls(sheet, tag, &class_refs, as_host, input_ty, issues);
     }
     let (style_tokens_pre, flex_tracks) =
         style_chain_for_element_with_tracks(ctx.styles, tag, &class_refs, as_host, input_ty);
-    let child_attach = lower_child_attach(
-        &el.children,
-        issues,
-        scope,
-        templates,
-        hoist,
-        ctx,
-        flex_tracks.as_deref(),
-    );
+    // Kit Button/Switch own hover/active/disabled visuals; their `.hover(Hsla)`
+    // API conflicts with GPUI `.hover(|style| …)` refinements.
+    let interaction_style_tokens = if matches!(kind, ElementKind::Button | ElementKind::Switch) {
+        TokenStream::new()
+    } else {
+        interaction_style_chain_for_element(ctx.styles, tag, &class_refs, as_host, input_ty)
+    };
 
     let load_event = event_attr(&el.attrs, "load");
     let error_event = event_attr(&el.attrs, "error");
     let mut img_element_id: Option<String> = None;
-
-    let mut chain = if is_img {
-        img_element_chain(
-            &el.attrs,
-            scope,
-            hoist,
-            load_event,
-            error_event,
-            &mut img_element_id,
-        )
-    } else {
-        div_tag_baseline(tag, kind, input_type, ctx, &class_refs, as_host)
-    };
-    chain = quote! { #chain #style_tokens_pre };
+    let mut chain = kit_control_chain(el, tag, kind, scope, hoist, issues).unwrap_or_else(|| {
+        if is_img {
+            img_element_chain(
+                &el.attrs,
+                scope,
+                hoist,
+                load_event,
+                error_event,
+                &mut img_element_id,
+            )
+        } else {
+            div_tag_baseline(tag, kind, input_type, ctx, &class_refs, as_host)
+        }
+    });
+    chain = quote! { #chain #style_tokens_pre #interaction_style_tokens };
     chain = apply_has_class_styles(chain, el, ctx, scope, hoist, &class_refs);
 
     let disabled_expr = bound_prop_expr(&el.attrs, "disabled");
-
     let (needs_id, event_tokens, prop_tokens) =
         lower_element_attrs(&el.attrs, issues, scope, hoist, ctx, disabled_expr, kind);
-    // `.focusable()` requires a stateful element (`.id(...)`).
-    chain = attach_element_id(
-        chain,
-        &el.attrs,
-        tag,
-        scope,
-        hoist,
-        img_element_id.as_deref(),
-        needs_id || is_text_input,
-    );
+    if !matches!(kind, ElementKind::Button | ElementKind::Switch) {
+        chain = attach_element_id(
+            chain,
+            &el.attrs,
+            tag,
+            scope,
+            hoist,
+            img_element_id.as_deref(),
+            needs_id || is_text_input,
+        );
+    }
     if is_text_input {
         chain = quote! {
             #chain
@@ -712,16 +727,50 @@ fn lower_element(
                 .tab_index(0)
         };
     }
-    let children = if is_img {
-        quote! {}
-    } else {
-        child_attach
-    };
-    let element = quote! { #chain #prop_tokens #event_tokens #children };
+    let children = native_or_div_children(
+        kind,
+        &el.attrs,
+        &el.children,
+        issues,
+        &mut ChildAttachCtx {
+            scope,
+            templates,
+            hoist,
+            ctx,
+            flex_tracks: flex_tracks.as_deref(),
+        },
+        is_img,
+    );
+    let element = native_control_element_tokens(
+        kind,
+        &el.attrs,
+        quote! { #chain #prop_tokens #event_tokens #children },
+    );
+    let element = kit_title_via_title_tooltip(kind, &el.attrs, element, scope, hoist);
     if let Some(z) = z_index_priority(ctx.styles, tag, &class_refs, as_host) {
         Some(quote! { gpui::deferred(#element).with_priority(#z as usize) })
     } else {
         Some(element)
+    }
+}
+
+fn kit_control_chain(
+    el: &Element,
+    tag: &str,
+    kind: ElementKind,
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+    issues: &mut Vec<AotIssue>,
+) -> Option<TokenStream> {
+    if !matches!(kind, ElementKind::Button | ElementKind::Switch) {
+        return None;
+    }
+    let id = native_control_id(&el.attrs, tag, scope, hoist);
+    let props = native_control_static_tokens(&el.attrs, kind, issues);
+    match kind {
+        ElementKind::Button => Some(quote! { gpui::component::button::Button::new(#id) #props }),
+        ElementKind::Switch => Some(quote! { gpui::component::switch::Switch::new(#id) #props }),
+        _ => None,
     }
 }
 
@@ -767,10 +816,18 @@ enum ElementKind {
     TextInput,
     ColorInput,
     Img,
+    Button,
+    Switch,
     Other,
 }
 
 fn element_kind(tag: &str, input_type: &str) -> ElementKind {
+    if tag.eq_ignore_ascii_case("button") {
+        return ElementKind::Button;
+    }
+    if tag.eq_ignore_ascii_case("switch") {
+        return ElementKind::Switch;
+    }
     if tag == "img" {
         return ElementKind::Img;
     }
@@ -782,6 +839,295 @@ fn element_kind(tag: &str, input_type: &str) -> ElementKind {
         "color" => ElementKind::ColorInput,
         _ => ElementKind::TextInput,
     }
+}
+
+fn native_control_id(
+    attrs: &[Attr],
+    tag: &str,
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+) -> TokenStream {
+    if let Some(id) = static_attr_value(attrs, "id") {
+        let id = Literal::string(id);
+        return if scope.loop_item.is_some() {
+            quote! { format!("{}-{}", #id, __rangular_track) }
+        } else {
+            quote! { #id }
+        };
+    }
+    let n = hoist.next_element_id_index();
+    let prefix = Literal::string(tag);
+    if scope.loop_item.is_some() {
+        quote! { format!("rangular-{}-{}-{}", #prefix, #n, __rangular_track) }
+    } else {
+        let id = Literal::string(&format!("rangular-{tag}-{n}"));
+        quote! { #id }
+    }
+}
+
+fn native_control_static_tokens(
+    attrs: &[Attr],
+    kind: ElementKind,
+    issues: &mut Vec<AotIssue>,
+) -> TokenStream {
+    let mut tokens = Vec::new();
+    if has_static_attr(attrs, "disabled") {
+        tokens.push(quote! { .disabled(true) });
+    }
+    match kind {
+        ElementKind::Button => {
+            if has_static_attr(attrs, "loading") {
+                tokens.push(quote! { .loading(true) });
+            }
+            if let Some(label) = static_attr_value(attrs, "label") {
+                let label = Literal::string(label);
+                tokens.push(quote! { .label(#label) });
+            }
+            if let Some(icon) = static_attr_value(attrs, "icon") {
+                if let Some(icon) = icon_variant(icon) {
+                    let icon = format_ident!("{icon}");
+                    tokens.push(quote! {
+                        .icon(gpui::component::Icon::new(gpui::component::IconName::#icon))
+                    });
+                } else {
+                    issues.push(AotIssue::error(
+                        "RANG411",
+                        format!("GPUI button has unsupported icon name `{icon}`"),
+                    ));
+                }
+            }
+            if let Some(size) = static_attr_value(attrs, "size") {
+                if let Some(size) = size_variant(size) {
+                    let size = format_ident!("{size}");
+                    tokens.push(quote! { .with_size(gpui::component::Size::#size) });
+                } else {
+                    issues.push(AotIssue::error(
+                        "RANG411",
+                        format!("GPUI button has unsupported size `{size}`"),
+                    ));
+                }
+            }
+        }
+        ElementKind::Switch => {
+            if let Some(label) = static_attr_value(attrs, "label") {
+                let label = Literal::string(label);
+                tokens.push(quote! { .label(#label) });
+            }
+            if has_static_attr(attrs, "checked") {
+                tokens.push(quote! { .checked(true) });
+            }
+            if let Some(size) = static_attr_value(attrs, "size") {
+                if let Some(size) = size_variant(size) {
+                    let size = format_ident!("{size}");
+                    tokens.push(quote! { .with_size(gpui::component::Size::#size) });
+                } else {
+                    issues.push(AotIssue::error(
+                        "RANG411",
+                        format!("GPUI switch has unsupported size `{size}`"),
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    quote! { #(#tokens)* }
+}
+
+fn native_control_trait_imports(attrs: &[Attr]) -> TokenStream {
+    let has_disabled =
+        has_static_attr(attrs, "disabled") || bound_prop_expr(attrs, "disabled").is_some();
+    let has_size = has_static_attr(attrs, "size") || bound_prop_expr(attrs, "size").is_some();
+    let disableable = has_disabled.then(|| quote! { use gpui::component::Disableable; });
+    let sizable = has_size.then(|| quote! { use gpui::component::Sizable; });
+    quote! { #disableable #sizable }
+}
+
+fn native_control_element_tokens(
+    kind: ElementKind,
+    attrs: &[Attr],
+    element: TokenStream,
+) -> TokenStream {
+    if !matches!(kind, ElementKind::Button | ElementKind::Switch) {
+        return element;
+    }
+    let trait_imports = native_control_trait_imports(attrs);
+    if trait_imports.is_empty() {
+        element
+    } else {
+        quote! {{
+            #trait_imports
+            #element
+        }}
+    }
+}
+
+struct ChildAttachCtx<'a> {
+    scope: &'a Scope<'a>,
+    templates: &'a HashMap<String, Vec<Node>>,
+    hoist: &'a mut HoistState,
+    ctx: &'a LowerCtx<'a>,
+    flex_tracks: Option<&'a [GridTrack]>,
+}
+
+fn native_or_div_children(
+    kind: ElementKind,
+    attrs: &[Attr],
+    children: &[Node],
+    issues: &mut Vec<AotIssue>,
+    attach: &mut ChildAttachCtx<'_>,
+    is_img: bool,
+) -> TokenStream {
+    if is_img {
+        return TokenStream::new();
+    }
+    match kind {
+        ElementKind::Switch => {
+            if children.iter().any(node_has_content) {
+                issues.push(AotIssue::error(
+                    "RANG411",
+                    "GPUI <switch> does not accept children; use the label attribute",
+                ));
+            }
+            TokenStream::new()
+        }
+        ElementKind::Button => button_children_tokens(attrs, children, issues, attach),
+        _ => lower_child_attach(
+            children,
+            issues,
+            attach.scope,
+            attach.templates,
+            attach.hoist,
+            attach.ctx,
+            attach.flex_tracks,
+        ),
+    }
+}
+
+fn node_has_content(node: &Node) -> bool {
+    match node {
+        Node::Comment(_, _) | Node::Doctype(_) | Node::NgTemplate(_) => false,
+        Node::Text(text, _) => !text.trim().is_empty(),
+        _ => true,
+    }
+}
+
+fn button_children_tokens(
+    attrs: &[Attr],
+    children: &[Node],
+    issues: &mut Vec<AotIssue>,
+    attach: &mut ChildAttachCtx<'_>,
+) -> TokenStream {
+    let has_label_attr =
+        has_static_attr(attrs, "label") || bound_prop_expr(attrs, "label").is_some();
+    let content: Vec<&Node> = children.iter().filter(|n| node_has_content(n)).collect();
+    if content.is_empty() {
+        return TokenStream::new();
+    }
+    if has_label_attr {
+        issues.push(AotIssue::error(
+            "RANG411",
+            "GPUI <button> cannot combine a label attribute with child content",
+        ));
+        return TokenStream::new();
+    }
+    if content
+        .iter()
+        .all(|n| matches!(n, Node::Text(_, _) | Node::Interpolation(_, _)))
+    {
+        return button_label_from_text_nodes(&content, attach.scope, attach.hoist);
+    }
+    lower_child_attach(
+        children,
+        issues,
+        attach.scope,
+        attach.templates,
+        attach.hoist,
+        attach.ctx,
+        attach.flex_tracks,
+    )
+}
+
+fn button_label_from_text_nodes(
+    nodes: &[&Node],
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+) -> TokenStream {
+    let loop_scope = scope_loop(scope);
+    if nodes.len() == 1 {
+        return match nodes[0] {
+            Node::Text(text, _) => {
+                let lit = Literal::string(text.trim());
+                quote! { .label(#lit) }
+            }
+            Node::Interpolation(expr, _) => {
+                let ex = hoist.hoist_expr(expr);
+                quote! { .label(host.prop_str_scoped(&#ex, #loop_scope)) }
+            }
+            _ => TokenStream::new(),
+        };
+    }
+    let mut parts = Vec::new();
+    for node in nodes {
+        match node {
+            Node::Text(text, _) => {
+                let lit = Literal::string(text.trim());
+                parts.push(quote! { #lit });
+            }
+            Node::Interpolation(expr, _) => {
+                let ex = hoist.hoist_expr(expr);
+                parts.push(quote! { host.prop_str_scoped(&#ex, #loop_scope) });
+            }
+            _ => {}
+        }
+    }
+    quote! {
+        .label([#(#parts),*].concat())
+    }
+}
+
+fn has_static_attr(attrs: &[Attr], wanted: &str) -> bool {
+    attrs
+        .iter()
+        .any(|attr| matches!(attr, Attr::Static { name, .. } if name == wanted))
+}
+
+fn icon_variant(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Check" => "Check",
+        "ChevronDown" => "ChevronDown",
+        "ChevronLeft" => "ChevronLeft",
+        "ChevronRight" => "ChevronRight",
+        "ChevronUp" => "ChevronUp",
+        "ChevronsUpDown" => "ChevronsUpDown",
+        "CircleAlert" => "CircleAlert",
+        "CircleX" => "CircleX",
+        "Close" => "Close",
+        "Copy" => "Copy",
+        "Delete" => "Delete",
+        "ExternalLink" => "ExternalLink",
+        "Github" => "Github",
+        "Heart" => "Heart",
+        "Loader" => "Loader",
+        "Moon" => "Moon",
+        "Plus" => "Plus",
+        "RefreshCw" => "RefreshCw",
+        "Search" => "Search",
+        "SortAscending" => "SortAscending",
+        "SortDescending" => "SortDescending",
+        "Sun" => "Sun",
+        "User" => "User",
+        _ => return None,
+    })
+}
+
+fn size_variant(size: &str) -> Option<&'static str> {
+    Some(match size {
+        "xs" => "XSmall",
+        "sm" => "Small",
+        "md" => "Medium",
+        "lg" => "Large",
+        _ => return None,
+    })
 }
 
 fn img_element_chain(
@@ -1202,7 +1548,7 @@ fn text_input_key_handler(
     }
 }
 
-fn wire_checkbox_toggle(
+fn wire_checked_control_toggle(
     checked_expr: &Expr,
     handler_expr: &Expr,
     scope: &Scope<'_>,
@@ -1242,6 +1588,54 @@ fn wire_checkbox_toggle(
                 let __rangular_next =
                     (!__rangular_host_ev.eval_bool_scoped(&__rangular_checked_ex, #event_scope))
                         .to_string();
+                __rangular_host_ev.emit_native_event_call_scoped(
+                    #handler,
+                    &__rangular_ex,
+                    "change",
+                    __rangular_next,
+                    #event_scope,
+                );
+                #notify
+            }
+        })
+    }
+}
+
+/// Kit `Switch::on_click` receives the requested checked value (`&bool`).
+fn wire_switch_toggle(
+    handler_expr: &Expr,
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+    disabled_ex: Option<&TokenStream>,
+) -> TokenStream {
+    let handler = event_handler_name(handler_expr);
+    let handler_ex = hoist.hoist_expr(handler_expr);
+    let event_scope = scope_loop_event(scope);
+    let owned_captures = event_owned_captures(scope);
+    let disabled_clone =
+        disabled_ex.map_or_else(|| quote! {}, |dex| quote! { let #dex = #dex.clone(); });
+    let disabled_guard = disabled_ex.map_or_else(
+        || quote! {},
+        |dex| {
+            quote! {
+                if __rangular_host_ev.eval_bool_scoped(&#dex, #event_scope) {
+                    return;
+                }
+            }
+        },
+    );
+    let handler_capture = capture_hoisted_expr(&handler_ex, scope);
+    let host_capture = capture_host_for_handler(scope);
+    let notify = notify_bound(&quote! { __rangular_host_ev });
+    quote! {
+        .on_click({
+            let __rangular_host_ev = #host_capture;
+            let __rangular_ex = #handler_capture;
+            #owned_captures
+            #disabled_clone
+            move |checked: &bool, _window, cx| {
+                #disabled_guard
+                let __rangular_next = checked.to_string();
                 __rangular_host_ev.emit_native_event_call_scoped(
                     #handler,
                     &__rangular_ex,
@@ -1363,12 +1757,25 @@ fn wire_kind_controls(
         ));
     }
 
+    if matches!(kind, ElementKind::Switch) {
+        let switch_handler = change_event.or_else(|| event_attr(attrs, "click"));
+        if checked_expr.is_none() && switch_handler.is_some() {
+            issues.push(AotIssue::error(
+                "RANG411",
+                "GPUI switch with (change) or (click) requires [checked] or [(checked)]",
+            ));
+        } else if let (Some(_), Some(handler_expr)) = (checked_expr, switch_handler) {
+            needs_id = true;
+            event_tokens.extend(wire_switch_toggle(handler_expr, scope, hoist, disabled_ex));
+        }
+    }
+
     if matches!(kind, ElementKind::Checkbox)
         && let (Some(checked_expr), Some(handler_expr)) =
             (checked_expr, change_event.or(input_event))
     {
         needs_id = true;
-        event_tokens.extend(wire_checkbox_toggle(
+        event_tokens.extend(wire_checked_control_toggle(
             checked_expr,
             handler_expr,
             scope,
@@ -1409,10 +1816,12 @@ fn diagnose_unwired_control_event(
                 format!("GPUI text input ({name}) requires [value] or [(value)]"),
             ));
         }
-        ElementKind::Checkbox if bound_prop_expr(attrs, "checked").is_none() => {
+        ElementKind::Checkbox | ElementKind::Switch
+            if bound_prop_expr(attrs, "checked").is_none() =>
+        {
             issues.push(AotIssue::error(
                 "RANG411",
-                format!("GPUI checkbox ({name}) requires [checked] or [(checked)]"),
+                format!("GPUI {name} requires [checked] or [(checked)]"),
             ));
         }
         _ => {}
@@ -1442,18 +1851,23 @@ fn collect_attr_bindings(
                 let ex = hoist.hoist_expr(expr);
                 match name.as_str() {
                     "click" => {
-                        out.event_tokens.extend(click_handler_tokens(
-                            &handler,
-                            &ex,
-                            scope,
-                            disabled_ex,
-                            "click",
-                            &empty_value,
-                        ));
+                        if !matches!(kind, ElementKind::Switch) {
+                            out.event_tokens.extend(click_handler_tokens(
+                                &handler,
+                                &ex,
+                                scope,
+                                disabled_ex,
+                                "click",
+                                &empty_value,
+                            ));
+                        }
                     }
                     "input" | "change" => {
                         diagnose_unwired_control_event(kind, attrs, name, issues);
-                        if matches!(kind, ElementKind::Img | ElementKind::Other) {
+                        if matches!(
+                            kind,
+                            ElementKind::Img | ElementKind::Other | ElementKind::Button
+                        ) {
                             out.event_tokens.extend(click_handler_tokens(
                                 &handler,
                                 &ex,
@@ -1483,6 +1897,7 @@ fn collect_attr_bindings(
                     disabled_ex,
                     is_img: matches!(kind, ElementKind::Img),
                     is_color_input: matches!(kind, ElementKind::ColorInput),
+                    kind,
                     attrs,
                 };
                 match prop_binding_tokens(name, expr, &mut prop_ctx) {
@@ -1500,27 +1915,34 @@ fn collect_attr_bindings(
                     name, expr, hoist, ctx, loop_scope, issues,
                 ));
             }
-            Attr::Attribute { name, expr, .. } if name == "data-swatch" => {
-                let ex = hoist.hoist_expr(expr);
-                out.prop_tokens.extend(quote! {
-                    .when_some(
-                        rangular::aot::parse_style_color(&host.prop_str_scoped(&#ex, #loop_scope)),
-                        |el, __rangular_rgb| el.bg(gpui::rgb(__rangular_rgb)),
-                    )
-                });
+            Attr::Attribute { name, expr, .. } => {
+                if let Some(tokens) = data_attribute_tokens(name, expr, hoist, loop_scope) {
+                    out.prop_tokens.extend(tokens);
+                }
             }
-            Attr::Attribute { name, expr, .. } if name == "data-accent" => {
-                let ex = hoist.hoist_expr(expr);
-                out.prop_tokens.extend(quote! {
-                    .when_some(
-                        rangular::aot::parse_style_color(&host.prop_str_scoped(&#ex, #loop_scope)),
-                        |el, __rangular_rgb| el.text_color(gpui::rgb(__rangular_rgb)),
-                    )
-                });
-            }
-            Attr::Static { .. } | Attr::Attribute { .. } | Attr::Ref { .. } => {}
+            Attr::Static { .. } | Attr::Ref { .. } => {}
         }
     }
+}
+
+fn data_attribute_tokens(
+    name: &str,
+    expr: &Expr,
+    hoist: &mut HoistState,
+    loop_scope: &TokenStream,
+) -> Option<TokenStream> {
+    let style = match name {
+        "data-swatch" => quote! { |el, __rangular_rgb| el.bg(gpui::rgb(__rangular_rgb)) },
+        "data-accent" => quote! { |el, __rangular_rgb| el.text_color(gpui::rgb(__rangular_rgb)) },
+        _ => return None,
+    };
+    let ex = hoist.hoist_expr(expr);
+    Some(quote! {
+        .when_some(
+            rangular::aot::parse_style_color(&host.prop_str_scoped(&#ex, #loop_scope)),
+            #style,
+        )
+    })
 }
 
 struct PropBindCtx<'a> {
@@ -1529,19 +1951,31 @@ struct PropBindCtx<'a> {
     disabled_ex: Option<&'a TokenStream>,
     is_img: bool,
     is_color_input: bool,
+    kind: ElementKind,
     attrs: &'a [Attr],
 }
 
 fn prop_binding_tokens(name: &str, expr: &Expr, ctx: &mut PropBindCtx<'_>) -> Option<TokenStream> {
+    if matches!(ctx.kind, ElementKind::Button | ElementKind::Switch)
+        && let Some(tokens) = native_control_prop_binding_tokens(name, expr, ctx)
+    {
+        return Some(tokens);
+    }
     match name {
         "disabled" => {
             let ex = ctx
                 .disabled_ex
                 .expect("disabled binding is pre-hoisted when present");
             let loop_scope = ctx.loop_scope;
-            Some(quote! {
-                .when(host.eval_bool_scoped(&#ex, #loop_scope), |el| el.opacity(0.5))
-            })
+            if matches!(ctx.kind, ElementKind::Button | ElementKind::Switch) {
+                Some(quote! {
+                    .disabled(host.eval_bool_scoped(&#ex, #loop_scope))
+                })
+            } else {
+                Some(quote! {
+                    .when(host.eval_bool_scoped(&#ex, #loop_scope), |el| el.opacity(0.5))
+                })
+            }
         }
         "value" if ctx.is_color_input => {
             let ex = ctx.hoist.hoist_expr(expr);
@@ -1568,6 +2002,11 @@ fn prop_binding_tokens(name: &str, expr: &Expr, ctx: &mut PropBindCtx<'_>) -> Op
         "checked" => {
             let ex = ctx.hoist.hoist_expr(expr);
             let loop_scope = ctx.loop_scope;
+            if matches!(ctx.kind, ElementKind::Switch) {
+                return Some(quote! {
+                    .checked(host.eval_bool_scoped(&#ex, #loop_scope))
+                });
+            }
             // Bordered square (closer to a native checkbox than emoji ☑/☐).
             Some(quote! {
                 .child(
@@ -1594,6 +2033,80 @@ fn prop_binding_tokens(name: &str, expr: &Expr, ctx: &mut PropBindCtx<'_>) -> Op
         "src" if ctx.is_img => Some(quote! {}),
         name if name.starts_with("style.") => {
             style_binding_tokens(name, expr, ctx.hoist, ctx.loop_scope)
+        }
+        _ => None,
+    }
+}
+
+/// Kit Button/Switch only expose `.tooltip(SharedString)`. GPUI divs use a
+/// tooltip builder. Put `[title]` / `title` on a wrapping div via
+/// `rangular::gpui::title_tooltip` so every template title uses one helper.
+fn kit_title_via_title_tooltip(
+    kind: ElementKind,
+    attrs: &[Attr],
+    element: TokenStream,
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+) -> TokenStream {
+    if !matches!(kind, ElementKind::Button | ElementKind::Switch) {
+        return element;
+    }
+    let tooltip = if let Some(expr) = bound_prop_expr(attrs, "title") {
+        let ex = hoist.hoist_expr(expr);
+        let loop_scope = scope_loop(scope);
+        quote! {{
+            let __rangular_title = host.prop_str_scoped(&#ex, #loop_scope);
+            rangular::gpui::title_tooltip(__rangular_title)
+        }}
+    } else if let Some(title) = static_attr_value(attrs, "title") {
+        let title = Literal::string(title);
+        quote! { rangular::gpui::title_tooltip(String::from(#title)) }
+    } else {
+        return element;
+    };
+    let wrap_id = native_control_id(attrs, "title", scope, hoist);
+    quote! {
+        gpui::div()
+            .id(#wrap_id)
+            .tooltip(#tooltip)
+            .child(#element)
+    }
+}
+
+fn native_control_prop_binding_tokens(
+    name: &str,
+    expr: &Expr,
+    ctx: &mut PropBindCtx<'_>,
+) -> Option<TokenStream> {
+    let loop_scope = ctx.loop_scope;
+    match name {
+        // Handled by [`kit_title_via_title_tooltip`].
+        "title" => Some(TokenStream::new()),
+        "loading" if matches!(ctx.kind, ElementKind::Button) => {
+            let ex = ctx.hoist.hoist_expr(expr);
+            Some(quote! { .loading(host.eval_bool_scoped(&#ex, #loop_scope)) })
+        }
+        "label" => {
+            let ex = ctx.hoist.hoist_expr(expr);
+            Some(quote! { .label(host.prop_str_scoped(&#ex, #loop_scope)) })
+        }
+        "icon" if matches!(ctx.kind, ElementKind::Button) => {
+            let ex = ctx.hoist.hoist_expr(expr);
+            Some(quote! {
+                .when_some(
+                    rangular::gpui::icon_name(&host.prop_str_scoped(&#ex, #loop_scope)),
+                    |el, icon| el.icon(gpui::component::Icon::new(icon)),
+                )
+            })
+        }
+        "size" => {
+            let ex = ctx.hoist.hoist_expr(expr);
+            Some(quote! {
+                .when_some(
+                    rangular::gpui::control_size(&host.prop_str_scoped(&#ex, #loop_scope)),
+                    |el, size| el.with_size(size),
+                )
+            })
         }
         _ => None,
     }
@@ -2104,6 +2617,19 @@ mod tests {
         let out = emit_gpui_with_styles(&parsed.template, "styled_view", Some(&sheet));
         assert!(out.ok(), "{:?}", out.issues);
         assert!(out.code.contains("rgb"), "{}", out.code);
+    }
+
+    #[test]
+    fn unmapped_interaction_declarations_report_rang324() {
+        let parsed = parse("<div></div>", "interaction.html");
+        let sheet = compile_scss_to_gpui("div:hover { overflow-y: scroll; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = emit_gpui_with_styles(&parsed.template, "interaction_view", Some(&sheet));
+        assert!(
+            out.issues.iter().any(|issue| issue.code == "RANG324"),
+            "{:?}",
+            out.issues
+        );
     }
 
     #[test]
@@ -3027,6 +3553,137 @@ mod tests {
             "{}",
             out.code
         );
+    }
+
+    #[test]
+    fn button_and_switch_use_gpui_kit_controls() {
+        let parsed = parse(
+            r#"
+            <button id="refresh" icon="RefreshCw" size="sm"
+                    [loading]="busy" [disabled]="disabled" [title]="hint"
+                    (click)="refresh()">Refresh all</button>
+            <switch id="used" label="Used" [checked]="used"
+                    [disabled]="disabled" (change)="setUsed($event)"></switch>
+            "#,
+            "kit-controls.html",
+        );
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "kit_controls_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains("gpui::component::button::Button::new"),
+            "{}",
+            out.code
+        );
+        assert!(compact.contains("IconName::RefreshCw"), "{}", out.code);
+        assert!(
+            compact.contains(".with_size(gpui::component::Size::Small)"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains(".loading(host.eval_bool_scoped"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains(".disabled(host.eval_bool_scoped"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains("rangular::gpui::title_tooltip"),
+            "{}",
+            out.code
+        );
+        assert!(
+            !compact.contains(".tooltip(host.prop_str_scoped"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains(".label(\"Refreshall\")")
+                || compact.contains(".label(\"Refresh all\")"),
+            "button text children must become .label: {}",
+            out.code
+        );
+        assert!(
+            !compact.contains(".child(gpui::div().child(\"Refresh"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains("gpui::component::switch::Switch::new"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains(".checked(host.eval_bool_scoped"),
+            "{}",
+            out.code
+        );
+        assert!(compact.contains("checked:&bool"), "{}", out.code);
+        assert!(compact.contains("\"change\""), "{}", out.code);
+    }
+
+    #[test]
+    fn unsupported_static_button_icon_and_size_report_rang411() {
+        for src in [
+            r#"<button icon="NotAnIcon">x</button>"#,
+            r#"<button size="huge">x</button>"#,
+        ] {
+            let parsed = parse(src, "invalid-control.html");
+            let out = emit_gpui(&parsed.template, "invalid_control_view");
+            assert!(
+                out.issues.iter().any(|issue| issue.code == "RANG411"),
+                "{src}: {:?}",
+                out.issues
+            );
+        }
+    }
+
+    #[test]
+    fn switch_change_requires_a_checked_binding() {
+        let parsed = parse(r#"<switch (change)="toggle()"></switch>"#, "switch.html");
+        let out = emit_gpui(&parsed.template, "switch_view");
+        assert!(
+            out.issues.iter().any(|issue| issue.code == "RANG411"),
+            "{:?}",
+            out.issues
+        );
+    }
+
+    #[test]
+    fn switch_rejects_child_content() {
+        let parsed = parse(r#"<switch [checked]="on">label</switch>"#, "switch.html");
+        let out = emit_gpui(&parsed.template, "switch_children_view");
+        assert!(
+            out.issues.iter().any(|issue| issue.code == "RANG411"),
+            "{:?}",
+            out.issues
+        );
+    }
+
+    #[test]
+    fn mapped_interaction_pseudos_do_not_report_rang324() {
+        let parsed = parse("<div class=\"row\"></div>", "hover.html");
+        let sheet = compile_scss_to_gpui(
+            ".row:hover { color: #ffffff; } .row:active { color: #eeeeee; } \
+             .row:focus { color: #dddddd; }",
+        );
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = emit_gpui_with_styles(&parsed.template, "hover_view", Some(&sheet));
+        assert!(out.ok(), "{:?}", out.issues);
+        assert!(
+            !out.issues.iter().any(|issue| issue.code == "RANG324"),
+            "{:?}",
+            out.issues
+        );
+        let compact = out.code.replace(' ', "");
+        assert!(compact.contains(".hover"), "{}", out.code);
+        assert!(compact.contains(".active"), "{}", out.code);
+        assert!(compact.contains(".focus"), "{}", out.code);
     }
 
     #[test]

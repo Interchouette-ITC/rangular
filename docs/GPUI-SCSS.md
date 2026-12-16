@@ -42,8 +42,11 @@ Rules map to a [`GpuiTarget`](../crates/rangular-css/src/gpui_style.rs) and opti
 | `.class` | Class name |
 | `input[type="text"]` etc. | `InputType` when lowering `<input>` |
 
-**Pseudos** on the sheet: `:hover`, `:focus`, `:active` (stored; emit coverage
-grows per panel needs).
+**Pseudos**: `:hover`, `:focus`, and `:active` emit GPUI interaction refinements
+for supported declarations on ordinary elements. Kit `<button>` / `<switch>`
+skip those refinements (kit theming owns hover/active/disabled). Strict
+compilation reports **RANG324** when a matched pseudo rule contains a
+declaration without a GPUI builder mapping.
 
 **`:has(.child)`** – parent class rules when a descendant class is present;
 used for open-state styling (e.g. color-field palette).
@@ -119,8 +122,7 @@ Shorthand `padding: 0.5rem 1rem` and `margin` two- to four-value forms are split
 report **RANG324** (no silent no-op). Best-effort sheets skip that diagnostic.
 
 `z-index` is applied via `gpui::deferred` / `z_index_priority` (not a fluent
-chain token). Pseudos such as `:hover` are parsed but not emitted; strict
-compile reports **RANG324**.
+chain token).
 
 ### Unsupported
 
