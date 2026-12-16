@@ -83,22 +83,22 @@ jobs:
             local row="$1"
             if [ "$TAURI" = '[]' ]; then TAURI="[$row]"; else TAURI="${TAURI%]},$row]"; fi
           }
-          if ! has "rangular-demo-${V}-linux-amd64.deb" || ! has "rangular-demo-${V}-linux-x86_64.AppImage"; then
+          if ! has "rangular-demo-leptos-${V}-linux-amd64.deb" || ! has "rangular-demo-leptos-${V}-linux-x86_64.AppImage"; then
             add_tauri '{"os":"ubuntu-22.04","bundles":"deb,appimage","asset":"linux"}'
           else
             echo "skip tauri linux (already on Release)"
           fi
-          if ! has "rangular-demo-${V}-windows-x64-setup.exe"; then
+          if ! has "rangular-demo-leptos-${V}-windows-x64-setup.exe"; then
             add_tauri '{"os":"windows-latest","bundles":"nsis","asset":"windows-x64"}'
           else
             echo "skip tauri windows (already on Release)"
           fi
-          if ! has "rangular-demo-${V}-aarch64-apple-darwin.dmg"; then
+          if ! has "rangular-demo-leptos-${V}-aarch64-apple-darwin.dmg"; then
             add_tauri '{"os":"macos-latest","bundles":"dmg","asset":"aarch64-apple-darwin"}'
           else
             echo "skip tauri aarch64-apple-darwin (already on Release)"
           fi
-          if ! has "rangular-demo-${V}-x86_64-apple-darwin.dmg"; then
+          if ! has "rangular-demo-leptos-${V}-x86_64-apple-darwin.dmg"; then
             add_tauri '{"os":"macos-15-intel","bundles":"dmg","asset":"x86_64-apple-darwin"}'
           else
             echo "skip tauri x86_64-apple-darwin (already on Release)"
@@ -222,20 +222,20 @@ jobs:
               mapfile -t APPS < <(find demo-tauri/src/target/release/bundle/appimage -type f -name '*.AppImage' 2>/dev/null | sort)
               test "${#DEBS[@]}" -ge 1 || { echo "missing .deb"; exit 1; }
               test "${#APPS[@]}" -ge 1 || { echo "missing AppImage"; exit 1; }
-              cp "${DEBS[0]}" "release-assets/rangular-demo-${V}-linux-amd64.deb"
-              cp "${APPS[0]}" "release-assets/rangular-demo-${V}-linux-x86_64.AppImage"
-              chmod +x "release-assets/rangular-demo-${V}-linux-x86_64.AppImage"
+              cp "${DEBS[0]}" "release-assets/rangular-demo-leptos-${V}-linux-amd64.deb"
+              cp "${APPS[0]}" "release-assets/rangular-demo-leptos-${V}-linux-x86_64.AppImage"
+              chmod +x "release-assets/rangular-demo-leptos-${V}-linux-x86_64.AppImage"
               ;;
             windows-x64)
               mapfile -t EXES < <(find demo-tauri/src/target/release/bundle/nsis -type f -name '*.exe' 2>/dev/null | sort)
               test "${#EXES[@]}" -ge 1 || { echo "missing NSIS .exe"; exit 1; }
-              cp "${EXES[0]}" "release-assets/rangular-demo-${V}-windows-x64-setup.exe"
+              cp "${EXES[0]}" "release-assets/rangular-demo-leptos-${V}-windows-x64-setup.exe"
               ;;
             *-apple-darwin)
               DMGS=()
               while IFS= read -r dmg; do DMGS+=("$dmg"); done < <(find demo-tauri/src/target/release/bundle/dmg -type f -name '*.dmg' 2>/dev/null | sort)
               test "${#DMGS[@]}" -ge 1 || { echo "missing .dmg"; exit 1; }
-              cp "${DMGS[0]}" "release-assets/rangular-demo-${V}-${ASSET}.dmg"
+              cp "${DMGS[0]}" "release-assets/rangular-demo-leptos-${V}-${ASSET}.dmg"
               ;;
             *)
               echo "unknown asset $ASSET"
@@ -356,6 +356,12 @@ jobs:
           set -euo pipefail
           cd release-assets
           ls -la
+          # SHA-256 sidecars for staged binaries (serenade / InterQuota style).
+          for f in *; do
+            [ -f "$f" ] || continue
+            case "$f" in *.sha256|SHA256SUMS) continue ;; esac
+            printf '%s  %s\n' "$(sha256sum "$f" | awk '{print $1}')" "$f" >"${f}.sha256"
+          done
           # Fresh inventory at write time: never replace an asset that already exists.
           ASSET_NAMES="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort -u)" \
             || { echo "failed to list Release assets for $TAG"; exit 1; }
@@ -371,6 +377,7 @@ jobs:
           UPLOAD=()
           for f in *; do
             [ -f "$f" ] || continue
+            case "$f" in SHA256SUMS) continue ;; esac
             if has "$f"; then
               echo "skip upload (already on Release): $f"
             else
@@ -383,6 +390,15 @@ jobs:
             # No --clobber: concurrent same-name upload must fail, not overwrite.
             gh release upload "$TAG" "${UPLOAD[@]}"
             echo "Uploaded: ${UPLOAD[*]}"
+          fi
+          # Rebuild SHA256SUMS from every sidecar on the Release (partial backfill OK).
+          SUMDIR="$(mktemp -d)"
+          gh release download "$TAG" -D "$SUMDIR" -p '*.sha256' || true
+          cp -f ./*.sha256 "$SUMDIR"/ 2>/dev/null || true
+          if compgen -G "$SUMDIR/*.sha256" > /dev/null; then
+            (cd "$SUMDIR" && cat ./*.sha256 | sort -k2 > SHA256SUMS)
+            gh release upload "$TAG" "$SUMDIR/SHA256SUMS" --clobber
+            echo "Updated SHA256SUMS"
           fi
           echo "Full inventory:"
           gh release view "$TAG" --json assets --jq '.assets[].name' | sort

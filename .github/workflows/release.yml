@@ -208,20 +208,20 @@ jobs:
               mapfile -t APPS < <(find demo-tauri/src/target/release/bundle/appimage -type f -name '*.AppImage' 2>/dev/null | sort)
               test "${#DEBS[@]}" -ge 1 || { echo "missing .deb"; exit 1; }
               test "${#APPS[@]}" -ge 1 || { echo "missing AppImage"; exit 1; }
-              cp "${DEBS[0]}" "release-assets/rangular-demo-${V}-linux-amd64.deb"
-              cp "${APPS[0]}" "release-assets/rangular-demo-${V}-linux-x86_64.AppImage"
-              chmod +x "release-assets/rangular-demo-${V}-linux-x86_64.AppImage"
+              cp "${DEBS[0]}" "release-assets/rangular-demo-leptos-${V}-linux-amd64.deb"
+              cp "${APPS[0]}" "release-assets/rangular-demo-leptos-${V}-linux-x86_64.AppImage"
+              chmod +x "release-assets/rangular-demo-leptos-${V}-linux-x86_64.AppImage"
               ;;
             windows-x64)
               mapfile -t EXES < <(find demo-tauri/src/target/release/bundle/nsis -type f -name '*.exe' 2>/dev/null | sort)
               test "${#EXES[@]}" -ge 1 || { echo "missing NSIS .exe"; exit 1; }
-              cp "${EXES[0]}" "release-assets/rangular-demo-${V}-windows-x64-setup.exe"
+              cp "${EXES[0]}" "release-assets/rangular-demo-leptos-${V}-windows-x64-setup.exe"
               ;;
             *-apple-darwin)
               DMGS=()
               while IFS= read -r dmg; do DMGS+=("$dmg"); done < <(find demo-tauri/src/target/release/bundle/dmg -type f -name '*.dmg' 2>/dev/null | sort)
               test "${#DMGS[@]}" -ge 1 || { echo "missing .dmg"; exit 1; }
-              cp "${DMGS[0]}" "release-assets/rangular-demo-${V}-${ASSET}.dmg"
+              cp "${DMGS[0]}" "release-assets/rangular-demo-leptos-${V}-${ASSET}.dmg"
               ;;
             *)
               echo "unknown asset $ASSET"
@@ -345,11 +345,11 @@ jobs:
           ls -la
           missing=0
           for f in \
-            "rangular-demo-${V}-linux-amd64.deb" \
-            "rangular-demo-${V}-linux-x86_64.AppImage" \
-            "rangular-demo-${V}-windows-x64-setup.exe" \
-            "rangular-demo-${V}-aarch64-apple-darwin.dmg" \
-            "rangular-demo-${V}-x86_64-apple-darwin.dmg" \
+            "rangular-demo-leptos-${V}-linux-amd64.deb" \
+            "rangular-demo-leptos-${V}-linux-x86_64.AppImage" \
+            "rangular-demo-leptos-${V}-windows-x64-setup.exe" \
+            "rangular-demo-leptos-${V}-aarch64-apple-darwin.dmg" \
+            "rangular-demo-leptos-${V}-x86_64-apple-darwin.dmg" \
             "rangular-demo-gpui-${V}-linux-x86_64" \
             "rangular-demo-gpui-${V}-windows-x64.exe" \
             "rangular-demo-gpui-${V}-aarch64-apple-darwin" \
@@ -364,6 +364,14 @@ jobs:
             echo "desktop inventory incomplete; refusing Release upload and crates.io"
             exit 1
           fi
+          # SHA-256 sidecars + SHA256SUMS (same shape as serenade / InterQuota).
+          for f in *; do
+            [ -f "$f" ] || continue
+            case "$f" in *.sha256|SHA256SUMS) continue ;; esac
+            printf '%s  %s\n' "$(sha256sum "$f" | awk '{print $1}')" "$f" >"${f}.sha256"
+          done
+          cat ./*.sha256 | sort -k2 > SHA256SUMS
+          sha256sum -c SHA256SUMS
           gh release upload "$TAG" ./* --clobber
 
   crates:
