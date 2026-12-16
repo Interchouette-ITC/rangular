@@ -2510,28 +2510,55 @@ fn interaction_style_chain_with_bound_classes(
         let static_decls =
             sheet.decls_for_element_pseudo(tag, classes, as_host, input_type, pseudo);
         let static_style = style_chain_from_decls(&static_decls);
-        let mut bound_refinements = TokenStream::new();
-        for (name, ex) in bound_classes {
+        // StyleRefinement has no `.when`. Evaluate bound-class flags at paint time and
+        // fold them with `if` inside one pseudo setter so static + bound styles merge.
+        let mut bound_lets = TokenStream::new();
+        let mut bound_ifs = TokenStream::new();
+        let mut has_bound = false;
+        for (index, (name, ex)) in bound_classes.iter().enumerate() {
             let decls = sheet.decls_for_element_pseudo("", &[name.as_str()], false, None, pseudo);
             let style = style_chain_from_decls(&decls);
             if style.is_empty() {
                 continue;
             }
-            bound_refinements.extend(quote! {
-                .when(host.eval_truthy_scoped(&#ex, #loop_scope), |style| {
+            has_bound = true;
+            let flag = syn::Ident::new(
+                &format!("__rangular_{method}_bound_{index}"),
+                proc_macro2::Span::call_site(),
+            );
+            bound_lets.extend(quote! {
+                let #flag = host.eval_truthy_scoped(&#ex, #loop_scope);
+            });
+            bound_ifs.extend(quote! {
+                let style = if #flag {
                     style #style
-                })
+                } else {
+                    style
+                };
             });
         }
-        if static_style.is_empty() && bound_refinements.is_empty() {
+        if static_style.is_empty() && !has_bound {
             continue;
         }
         let method = syn::Ident::new(method, proc_macro2::Span::call_site());
-        out.extend(quote! {
-            .#method(|style| {
-                style #static_style #bound_refinements
-            })
-        });
+        if has_bound {
+            out.extend(quote! {
+                .#method({
+                    #bound_lets
+                    move |style| {
+                        let style = style #static_style;
+                        #bound_ifs
+                        style
+                    }
+                })
+            });
+        } else {
+            out.extend(quote! {
+                .#method(|style| {
+                    style #static_style
+                })
+            });
+        }
     }
     out
 }
@@ -4062,7 +4089,52 @@ mod tests {
             "one hover setter: {}",
             out.code
         );
-        assert!(compact.contains("eval_truthy_scoped"), "{}", out.code);
+        assert!(
+            compact.contains("__rangular_hover_bound_0") && compact.contains("move|style|"),
+            "bound hover must use if-flags inside hover, not StyleRefinement::when: {}",
+            out.code
+        );
+        assert!(
+            !compact.contains("style.when("),
+            "StyleRefinement has no when: {}",
+            out.code
+        );
+    }
+
+    #[test]
+    fn bound_class_only_hover_active_focus_avoid_style_when() {
+        let parsed = parse(
+            r#"<div [class.darkCard]="dark" [class.loud]="loud"></div>"#,
+            "bound-only-hover.html",
+        );
+        let sheet = compile_scss_to_gpui(
+            ".darkCard:hover { background-color: #111111; } \
+             .loud:active { color: #ffffff; } \
+             .darkCard:focus { border-color: #00ff00; }",
+        );
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let out = emit_gpui_with_styles(&parsed.template, "bound_only_view", Some(&sheet));
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains(".hover(")
+                && compact.contains(".active(")
+                && compact.contains(".focus("),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains("__rangular_hover_bound_0")
+                && compact.contains("__rangular_active_bound_1")
+                && compact.contains("__rangular_focus_bound_0"),
+            "{}",
+            out.code
+        );
+        assert!(
+            !compact.contains("style.when("),
+            "StyleRefinement has no when: {}",
+            out.code
+        );
     }
 
     #[test]
