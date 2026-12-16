@@ -4131,6 +4131,7 @@ mod tests {
         );
         let sheet = compile_scss_to_gpui(
             ".darkCard:hover { background-color: #111111; } \
+             .loud:hover { opacity: 0.5; } \
              .loud:active { color: #ffffff; } \
              .darkCard:focus { border-color: #00ff00; }",
         );
@@ -4147,14 +4148,15 @@ mod tests {
         );
         assert!(
             compact.contains("__rangular_hover_bound_0")
+                && compact.contains("__rangular_hover_bound_1")
                 && compact.contains("__rangular_active_bound_1")
                 && compact.contains("__rangular_focus_bound_0"),
             "{}",
             out.code
         );
         assert!(
-            !compact.contains("style.when("),
-            "StyleRefinement has no when: {}",
+            !compact.contains("style.when(") && !compact.contains("}else{style};style}"),
+            "StyleRefinement has no when; no let_and_return: {}",
             out.code
         );
     }
