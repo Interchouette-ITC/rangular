@@ -133,7 +133,7 @@ If a published **stable** Release is missing some Tauri or GPUI demos (for
 example after a partial run), use
 [`release-desktop.yml`](../.github/workflows/release-desktop.yml):
 **Actions → Release desktop →** set `tag` to the existing `vX.Y.Z`.
-Only numeric tags matching `vX.Y.Z` are accepted. Draft or prerelease *status*
+Only numeric tags matching `vX.Y.Z` are accepted. Draft or prerelease _status_
 on such a tag blocks the workflow until the Release is published stable.
 Tags like `v1.2.0-rc.1` fail the tag-format check even after you clear the
 prerelease flag: repair those with a local build and `gh release upload`.
@@ -151,12 +151,12 @@ It does not touch crates.io or Docker, and does not re-run the release CI gate
 
 For version `X.Y.Z`, the Release attaches:
 
-| Kind | Pattern |
-| --- | --- |
-| Leptos / Tauri | `rangular-demo-leptos-X.Y.Z-<platform>.{deb,AppImage,exe,dmg}` |
-| GPUI | `rangular-demo-gpui-X.Y.Z-<platform>[.exe]` |
-| Per file | `<asset>.sha256` (`<hex>  <filename>`) |
-| Aggregate | `SHA256SUMS` (concatenated sidecars; `sha256sum -c SHA256SUMS`) |
+| Kind           | Pattern                                                         |
+| -------------- | --------------------------------------------------------------- |
+| Leptos / Tauri | `rangular-demo-leptos-X.Y.Z-<platform>.{deb,AppImage,exe,dmg}`  |
+| GPUI           | `rangular-demo-gpui-X.Y.Z-<platform>[.exe]`                     |
+| Per file       | `<asset>.sha256` (`<hex>  <filename>`)                          |
+| Aggregate      | `SHA256SUMS` (concatenated sidecars; `sha256sum -c SHA256SUMS`) |
 
 Verify a download with `sha256sum -c rangular-demo-leptos-X.Y.Z-….sha256` or
 against `SHA256SUMS`. Checksums are SHA-256 only (not MD5).
