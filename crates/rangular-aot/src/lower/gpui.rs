@@ -2549,9 +2549,9 @@ fn interaction_style_chain_with_bound_classes(
                 let style = style #static_style;
             });
         }
-        let Some((last_flag, last_style)) = bound_styles.pop() else {
-            continue;
-        };
+        let (last_flag, last_style) = bound_styles
+            .pop()
+            .expect("non-empty after bound_styles.is_empty check");
         for (flag, style) in &bound_styles {
             prelude.extend(quote! {
                 let style = if #flag {
