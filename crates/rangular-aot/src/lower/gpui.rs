@@ -768,8 +768,12 @@ fn kit_control_chain(
     let id = native_control_id(&el.attrs, tag, scope, hoist);
     let props = native_control_static_tokens(&el.attrs, kind, issues);
     match kind {
-        ElementKind::Button => Some(quote! { gpui::component::button::Button::new(#id) #props }),
-        ElementKind::Switch => Some(quote! { gpui::component::switch::Switch::new(#id) #props }),
+        ElementKind::Button => {
+            Some(quote! { rangular::gpui::kit::button::Button::new(#id) #props })
+        }
+        ElementKind::Switch => {
+            Some(quote! { rangular::gpui::kit::switch::Switch::new(#id) #props })
+        }
         _ => None,
     }
 }
@@ -887,7 +891,7 @@ fn native_control_static_tokens(
                 if let Some(icon) = icon_variant(icon) {
                     let icon = format_ident!("{icon}");
                     tokens.push(quote! {
-                        .icon(gpui::component::Icon::new(gpui::component::IconName::#icon))
+                        .icon(rangular::gpui::kit::Icon::new(rangular::gpui::kit::IconName::#icon))
                     });
                 } else {
                     issues.push(AotIssue::error(
@@ -899,7 +903,7 @@ fn native_control_static_tokens(
             if let Some(size) = static_attr_value(attrs, "size") {
                 if let Some(size) = size_variant(size) {
                     let size = format_ident!("{size}");
-                    tokens.push(quote! { .with_size(gpui::component::Size::#size) });
+                    tokens.push(quote! { .with_size(rangular::gpui::kit::Size::#size) });
                 } else {
                     issues.push(AotIssue::error(
                         "RANG411",
@@ -919,7 +923,7 @@ fn native_control_static_tokens(
             if let Some(size) = static_attr_value(attrs, "size") {
                 if let Some(size) = size_variant(size) {
                     let size = format_ident!("{size}");
-                    tokens.push(quote! { .with_size(gpui::component::Size::#size) });
+                    tokens.push(quote! { .with_size(rangular::gpui::kit::Size::#size) });
                 } else {
                     issues.push(AotIssue::error(
                         "RANG411",
@@ -937,8 +941,8 @@ fn native_control_trait_imports(attrs: &[Attr]) -> TokenStream {
     let has_disabled =
         has_static_attr(attrs, "disabled") || bound_prop_expr(attrs, "disabled").is_some();
     let has_size = has_static_attr(attrs, "size") || bound_prop_expr(attrs, "size").is_some();
-    let disableable = has_disabled.then(|| quote! { use gpui::component::Disableable; });
-    let sizable = has_size.then(|| quote! { use gpui::component::Sizable; });
+    let disableable = has_disabled.then(|| quote! { use rangular::gpui::kit::Disableable; });
+    let sizable = has_size.then(|| quote! { use rangular::gpui::kit::Sizable; });
     quote! { #disableable #sizable }
 }
 
@@ -1421,15 +1425,18 @@ fn click_handler_tokens(
             let __rangular_ex = #ex_capture;
             #owned_captures
             #disabled_clone
-            move |#ev_pat, _window, cx| {
+            move |#ev_pat, window, cx| {
                 #disabled_guard
                 let __rangular_event_value = #value_tokens;
-                __rangular_host_ev.emit_native_event_call_scoped(
+                rangular::gpui::emit_native_event_call_scoped_in(
+                    &__rangular_host_ev,
                     #handler,
                     &__rangular_ex,
                     #event_name,
                     __rangular_event_value,
                     #event_scope,
+                    window,
+                    cx,
                 );
                 #notify
             }
@@ -1496,7 +1503,7 @@ fn text_input_key_handler(
             let __rangular_control_id = #control_id;
             #owned_captures
             #disabled_clone
-            move |ev: &gpui::KeyDownEvent, _window, cx| {
+            move |ev: &gpui::KeyDownEvent, window, cx| {
                 #disabled_guard
                 let ks = ev.keystroke.clone().with_simulated_ime();
                 if ks.modifiers.platform
@@ -1534,12 +1541,15 @@ fn text_input_key_handler(
                 } else {
                     return;
                 }
-                __rangular_host_ev.emit_native_event_call_scoped(
+                rangular::gpui::emit_native_event_call_scoped_in(
+                    &__rangular_host_ev,
                     #handler,
                     &__rangular_ex,
                     "input",
                     __rangular_value,
                     #event_scope,
+                    window,
+                    cx,
                 );
                 #notify
                 cx.stop_propagation();
@@ -1583,17 +1593,20 @@ fn wire_checked_control_toggle(
             let __rangular_checked_ex = #checked_capture;
             #owned_captures
             #disabled_clone
-            move |_ev, _window, cx| {
+            move |_ev, window, cx| {
                 #disabled_guard
                 let __rangular_next =
                     (!__rangular_host_ev.eval_bool_scoped(&__rangular_checked_ex, #event_scope))
                         .to_string();
-                __rangular_host_ev.emit_native_event_call_scoped(
+                rangular::gpui::emit_native_event_call_scoped_in(
+                    &__rangular_host_ev,
                     #handler,
                     &__rangular_ex,
                     "change",
                     __rangular_next,
                     #event_scope,
+                    window,
+                    cx,
                 );
                 #notify
             }
@@ -1633,15 +1646,18 @@ fn wire_switch_toggle(
             let __rangular_ex = #handler_capture;
             #owned_captures
             #disabled_clone
-            move |checked: &bool, _window, cx| {
+            move |checked: &bool, window, cx| {
                 #disabled_guard
                 let __rangular_next = checked.to_string();
-                __rangular_host_ev.emit_native_event_call_scoped(
+                rangular::gpui::emit_native_event_call_scoped_in(
+                    &__rangular_host_ev,
                     #handler,
                     &__rangular_ex,
                     "change",
                     __rangular_next,
                     #event_scope,
+                    window,
+                    cx,
                 );
                 #notify
             }
@@ -2095,7 +2111,7 @@ fn native_control_prop_binding_tokens(
             Some(quote! {
                 .when_some(
                     rangular::gpui::icon_name(&host.prop_str_scoped(&#ex, #loop_scope)),
-                    |el, icon| el.icon(gpui::component::Icon::new(icon)),
+                    |el, icon| el.icon(rangular::gpui::kit::Icon::new(icon)),
                 )
             })
         }
@@ -3449,7 +3465,7 @@ mod tests {
             out.code
         );
         assert!(
-            compact.contains("emit_native_event_call_scoped"),
+            compact.contains("rangular::gpui::emit_native_event_call_scoped_in"),
             "{}",
             out.code
         );
@@ -3549,7 +3565,8 @@ mod tests {
         let out = emit_gpui(&parsed.template, "change_view");
         assert!(out.ok(), "{:?}", out.issues);
         assert!(
-            out.code.contains("emit_native_event_call_scoped"),
+            out.code
+                .contains("rangular::gpui::emit_native_event_call_scoped_in"),
             "{}",
             out.code
         );
@@ -3572,13 +3589,13 @@ mod tests {
         assert!(out.ok(), "{:?}", out.issues);
         let compact = out.code.replace(' ', "");
         assert!(
-            compact.contains("gpui::component::button::Button::new"),
+            compact.contains("rangular::gpui::kit::button::Button::new"),
             "{}",
             out.code
         );
         assert!(compact.contains("IconName::RefreshCw"), "{}", out.code);
         assert!(
-            compact.contains(".with_size(gpui::component::Size::Small)"),
+            compact.contains(".with_size(rangular::gpui::kit::Size::Small)"),
             "{}",
             out.code
         );
@@ -3614,7 +3631,7 @@ mod tests {
             out.code
         );
         assert!(
-            compact.contains("gpui::component::switch::Switch::new"),
+            compact.contains("rangular::gpui::kit::switch::Switch::new"),
             "{}",
             out.code
         );

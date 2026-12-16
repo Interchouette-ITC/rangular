@@ -10,9 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - GPUI AOT emits `:hover`, `:active`, and `:focus` refinements; lowers
-  `<button>` / `<switch>` to gpui-kit controls; and routes every `[title]` /
-  `title` through `rangular::gpui::title_tooltip` (Kit controls use a wrapper
-  `div` for that helper).
+  `<button>` / `<switch>` to gpui-kit controls via `rangular::gpui::kit::…`;
+  routes every `[title]` / `title` through `title_tooltip` (Kit controls use a
+  wrapper `div`); and adds `rangular::gpui::on_action` so handlers receive
+  `Window` / `App` (no gpui-kit dep on `rangular-aot` / Leptos builds).
 - GitHub Release attaches native `demo-gpui` binaries (Linux, Windows, macOS
   arm64/x86_64) and unsigned Tauri macOS `.dmg` installers alongside the
   existing Linux/Windows Tauri bundles.

@@ -359,6 +359,8 @@ fn is_supported_property(property: &str) -> bool {
             | "font-size"
             | "font-weight"
             | "text-align"
+            | "text-decoration"
+            | "text-decoration-line"
             | "line-height"
             | "cursor"
     )

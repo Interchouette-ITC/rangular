@@ -450,6 +450,13 @@ fn decl_tokens_paint(prop: &str, value: &str) -> Option<TokenStream> {
             "right" | "end" => Some(quote! { .text_right() }),
             _ => None,
         },
+        "text-decoration" | "text-decoration-line" => {
+            match value.split_whitespace().next()? {
+                "underline" => Some(quote! { .underline() }),
+                "line-through" => Some(quote! { .line_through() }),
+                _ => None,
+            }
+        }
         "cursor" => match value {
             "pointer" => Some(quote! { .cursor_pointer() }),
             "default" => Some(quote! { .cursor_default() }),
@@ -757,12 +764,19 @@ fn box_shorthand_tokens(names: &BoxMethodNames<'_>, value: &str) -> Option<Token
 
 fn color_method(method: &str, value: &str) -> Option<TokenStream> {
     let ident = syn::Ident::new(method, proc_macro2::Span::call_site());
-    let rgb = crate::glue_gpui::parse_style_color(value)?;
-    // Clippy `unreadable_literal`: 0xHHH_HHHH style (8 hex digits + underscore).
-    let hex: TokenStream = format!("0x{:04x}_{:04x}", (rgb >> 16) & 0xffff, rgb & 0xffff)
+    let rgba = crate::glue_gpui::parse_style_color_rgba(value)?;
+    if rgba & 0xff == 0xff {
+        let rgb = rgba >> 8;
+        // Clippy `unreadable_literal`: 0xHHH_HHHH style (8 hex digits + underscore).
+        let hex: TokenStream = format!("0x{:04x}_{:04x}", (rgb >> 16) & 0xffff, rgb & 0xffff)
+            .parse()
+            .ok()?;
+        return Some(quote! { .#ident(gpui::rgb(#hex)) });
+    }
+    let hex: TokenStream = format!("0x{:04x}_{:04x}", rgba >> 16, rgba & 0xffff)
         .parse()
         .ok()?;
-    Some(quote! { .#ident(gpui::rgb(#hex)) })
+    Some(quote! { .#ident(gpui::rgba(#hex)) })
 }
 
 fn parse_px(value: &str) -> Option<f32> {
@@ -1287,9 +1301,30 @@ mod tests {
         let tokens = style_chain_for_reporting(Some(&sheet), "div", &[], false).to_string();
         assert!(tokens.contains("border_b"), "width must remain:\n{tokens}");
         assert!(
-            tokens.contains("border_color") && tokens.contains("0x0012_3456"),
-            "8-digit hex must emit RGB (alpha ignored):\n{tokens}"
+            tokens.contains("border_color")
+                && tokens.replace(' ', "").contains("gpui::rgba(0x1234_5678)"),
+            "8-digit hex must keep its alpha:\n{tokens}"
         );
+    }
+
+    #[test]
+    fn text_decoration_maps_underline_and_line_through() {
+        let decl = |property: &str, value: &str| {
+            decl_tokens(&GpuiDecl {
+                property: property.into(),
+                value: value.into(),
+            })
+            .map(|t| t.to_string())
+        };
+        assert!(decl("text-decoration", "underline dotted").is_some_and(|t| t.contains("underline")));
+        assert!(decl("text-decoration-line", "line-through").is_some_and(|t| t.contains("line_through")));
+        assert!(decl("text-decoration", "overline").is_none());
+        let sheet = compile_scss_to_gpui("a:hover { text-decoration: underline; }");
+        assert!(sheet.ok(), "{:?}", sheet.issues);
+        let hover = interaction_style_chain_for_element(Some(&sheet), "a", &[], false, None)
+            .to_string()
+            .replace(' ', "");
+        assert!(hover.contains(".hover(") && hover.contains("underline()"), "{hover}");
     }
 
     #[test]
@@ -1471,10 +1506,26 @@ mod tests {
             .expect("8-digit hex")
             .to_string()
             .replace(' ', "");
-        assert!(
-            eight.contains("0x0011_2233") || eight.contains("0x11_2233"),
-            "{eight}"
-        );
+        assert!(eight.contains("gpui::rgba(0x1122_3344)"), "{eight}");
+        let opaque = color_method("bg", "#112233ff")
+            .expect("opaque 8-digit hex")
+            .to_string()
+            .replace(' ', "");
+        assert!(opaque.contains("gpui::rgb(0x0011_2233)"), "{opaque}");
+        let functional = |value: &str| {
+            color_method("bg", value)
+                .unwrap_or_else(|| panic!("{value}"))
+                .to_string()
+                .replace(' ', "")
+        };
+        assert!(functional("rgba(255, 0, 0, 0.5)").contains("gpui::rgba(0xff00_0080)"));
+        assert!(functional("rgb(0 128 255 / 25%)").contains("gpui::rgba(0x0080_ff40)"));
+        assert!(functional("rgb(100%, 0%, 0%)").contains("gpui::rgb(0x00ff_0000)"));
+        assert!(functional("hsla(0, 0%, 50%, 0.08)").contains("gpui::rgba(0x8080_8014)"));
+        assert!(functional("hsl(120deg 100% 25%)").contains("gpui::rgb(0x0000_8000)"));
+        assert!(functional("#f008").contains("gpui::rgba(0xff00_0088)"));
+        assert!(color_method("bg", "rgba(1, 2)").is_none());
+        assert!(color_method("bg", "lab(50% 0 0)").is_none());
         let named_bg = color_method("bg", "red").expect("named").to_string();
         assert!(
             named_bg.contains("ff0000") || named_bg.contains("0x00ff_0000"),

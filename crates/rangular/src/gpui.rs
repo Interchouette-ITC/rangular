@@ -5,6 +5,32 @@ use std::rc::Rc;
 
 use gpui::component::IconName;
 use gpui::{AnyElement, AnyView, App, IntoElement, Window};
+use rangular_aot::GpuiHost;
+use rangular_expr::{Expr, Host, Value};
+use rangular_host::LoopScope;
+
+struct ActionHook(Rc<dyn Fn(&str, &[Value], &mut Window, &mut App)>);
+
+/// Re-export of gpui-kit's `component` API for AOT-generated views.
+///
+/// Apps often depend on crates.io `gpui` 0.3 **and** `gpui-kit` under different
+/// names. Generated kit controls must not use `gpui::component::…` (that path
+/// is wrong when `gpui` is the 0.3 crate). Use these paths instead.
+pub mod kit {
+    pub use gpui::component::{Disableable, Icon, IconName, Sizable, Size};
+
+    pub mod button {
+        pub use gpui::component::button::*;
+    }
+
+    pub mod switch {
+        pub use gpui::component::switch::*;
+    }
+
+    pub mod tooltip {
+        pub use gpui::component::tooltip::*;
+    }
+}
 
 /// Wrap a one-shot `IntoElement` as a reusable projection factory.
 ///
@@ -32,7 +58,7 @@ where
 /// Builds a gpui-kit [`Tooltip`](gpui::component::tooltip::Tooltip). Requires the
 /// `gpui` feature on `rangular`.
 pub fn title_tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + Clone + 'static {
-    move |window, cx| gpui::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+    move |window, cx| kit::tooltip::Tooltip::new(text.clone()).build(window, cx)
 }
 
 /// Resolve the bounded GPUI Kit icon names supported by generated `<button>` tags.
@@ -74,14 +100,51 @@ pub fn icon_name(name: &str) -> Option<IconName> {
 /// Unknown sizes return `None` so generated views keep the kit default. Static
 /// unknown sizes are rejected at AOT with **RANG411**.
 #[must_use]
-pub fn control_size(size: &str) -> Option<gpui::component::Size> {
+pub fn control_size(size: &str) -> Option<kit::Size> {
     Some(match size {
-        "xs" => gpui::component::Size::XSmall,
-        "sm" => gpui::component::Size::Small,
-        "md" => gpui::component::Size::Medium,
-        "lg" => gpui::component::Size::Large,
+        "xs" => kit::Size::XSmall,
+        "sm" => kit::Size::Small,
+        "md" => kit::Size::Medium,
+        "lg" => kit::Size::Large,
         _ => return None,
     })
+}
+
+/// Register a hook for template `(click)` / `(change)` / … handlers.
+///
+/// When set, generated views call this with the handler name, evaluated args,
+/// and the live GPUI `Window` / `App` instead of only [`Host::call`]. Banana
+/// writebacks still use [`Host::set`] and skip the hook.
+pub fn on_action<H, F>(host: &GpuiHost<H>, hook: F)
+where
+    H: Host + 'static,
+    F: Fn(&str, &[Value], &mut Window, &mut App) + 'static,
+{
+    host.set_action_hook(Some(Rc::new(ActionHook(Rc::new(hook)))));
+}
+
+/// Generated-event entry: `$event` / banana setup, then [`on_action`] or [`Host::call`].
+pub fn emit_native_event_call_scoped_in<H: Host>(
+    host: &GpuiHost<H>,
+    name: &str,
+    expr: &Expr,
+    event_name: &str,
+    event_value: String,
+    loop_scope: LoopScope<'_>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if host.apply_native_event_side_effects(expr, event_name, event_value, loop_scope) {
+        return;
+    }
+    let args = host.call_args_scoped(expr, loop_scope);
+    if let Some(any) = host.action_hook()
+        && let Some(hook) = any.downcast_ref::<ActionHook>()
+    {
+        (hook.0)(name, &args, window, cx);
+        return;
+    }
+    host.emit_call(name, &args);
 }
 
 #[cfg(test)]

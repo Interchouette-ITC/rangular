@@ -194,7 +194,7 @@ mod tests {
                 .unwrap();
         assert_eq!(name, "panel_view");
         assert!(
-            code.contains("gpui::component::button::Button::new"),
+            code.contains("rangular::gpui::kit::button::Button::new"),
             "{code}"
         );
         assert!(code.contains(".label"), "{code}");
@@ -216,7 +216,7 @@ mod tests {
                 .unwrap();
         assert_eq!(name, "panel_view");
         assert!(
-            code.contains("gpui::component::button::Button::new"),
+            code.contains("rangular::gpui::kit::button::Button::new"),
             "{code}"
         );
 

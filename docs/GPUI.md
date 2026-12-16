@@ -76,7 +76,8 @@ name (ColorPicker and prebuilt GPUI stack):
 [dependencies]
 # Kit 1.0 pulls a matching GPUI 0.3 stack. Crate name stays `gpui` for AOT.
 gpui = { package = "gpui-kit", version = "1" }
-# Runtime helpers (`once_slot`, `title_tooltip`) need the `gpui` feature.
+# Runtime helpers (`once_slot`, `title_tooltip`, `kit`, `on_action`) need the
+# `gpui` feature.
 rangular = { version = "1.2.0", features = ["gpui"] }
 
 [build-dependencies]
@@ -90,8 +91,11 @@ From a checkout or unreleased git tip, use path or git deps instead of the
 version pins above. Select `Backend::Gpui` in `build.rs`. A generic generated
 `[title]` / `title` always go through `rangular::gpui::title_tooltip` (kit
 `Tooltip`). On Kit button/switch the control is wrapped in a `div` that carries
-that tooltip, because kit only exposes `.tooltip(SharedString)`. Requires
-`features = ["gpui"]`.
+that tooltip, because kit only exposes `.tooltip(SharedString)`. Generated kit
+controls use `rangular::gpui::kit::…` (not `gpui::component::…`) so apps that
+depend on crates.io `gpui` 0.3 and `gpui-kit` under separate names still
+compile. Template handlers that need `Window` / `App` register
+`rangular::gpui::on_action`. Requires `features = ["gpui"]`.
 
 You do **not** need Leptos, `web-sys`, or Trunk for a GPUI-only app.
 
