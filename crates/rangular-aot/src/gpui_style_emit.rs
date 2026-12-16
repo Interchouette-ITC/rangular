@@ -450,13 +450,11 @@ fn decl_tokens_paint(prop: &str, value: &str) -> Option<TokenStream> {
             "right" | "end" => Some(quote! { .text_right() }),
             _ => None,
         },
-        "text-decoration" | "text-decoration-line" => {
-            match value.split_whitespace().next()? {
-                "underline" => Some(quote! { .underline() }),
-                "line-through" => Some(quote! { .line_through() }),
-                _ => None,
-            }
-        }
+        "text-decoration" | "text-decoration-line" => match value.split_whitespace().next()? {
+            "underline" => Some(quote! { .underline() }),
+            "line-through" => Some(quote! { .line_through() }),
+            _ => None,
+        },
         "cursor" => match value {
             "pointer" => Some(quote! { .cursor_pointer() }),
             "default" => Some(quote! { .cursor_default() }),
@@ -1316,15 +1314,23 @@ mod tests {
             })
             .map(|t| t.to_string())
         };
-        assert!(decl("text-decoration", "underline dotted").is_some_and(|t| t.contains("underline")));
-        assert!(decl("text-decoration-line", "line-through").is_some_and(|t| t.contains("line_through")));
+        assert!(
+            decl("text-decoration", "underline dotted").is_some_and(|t| t.contains("underline"))
+        );
+        assert!(
+            decl("text-decoration-line", "line-through")
+                .is_some_and(|t| t.contains("line_through"))
+        );
         assert!(decl("text-decoration", "overline").is_none());
         let sheet = compile_scss_to_gpui("a:hover { text-decoration: underline; }");
         assert!(sheet.ok(), "{:?}", sheet.issues);
         let hover = interaction_style_chain_for_element(Some(&sheet), "a", &[], false, None)
             .to_string()
             .replace(' ', "");
-        assert!(hover.contains(".hover(") && hover.contains("underline()"), "{hover}");
+        assert!(
+            hover.contains(".hover(") && hover.contains("underline()"),
+            "{hover}"
+        );
     }
 
     #[test]
@@ -1502,6 +1508,10 @@ mod tests {
             digit_width.contains("border_b") && digit_width.contains("border_color"),
             "digit width must remain a width: {digit_width}"
         );
+    }
+
+    #[test]
+    fn transparent_colors_and_viewport_lengths_emit() {
         let eight = color_method("bg", "#11223344")
             .expect("8-digit hex")
             .to_string()

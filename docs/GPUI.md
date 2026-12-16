@@ -95,7 +95,9 @@ that tooltip, because kit only exposes `.tooltip(SharedString)`. Generated kit
 controls use `rangular::gpui::kit::…` (not `gpui::component::…`) so apps that
 depend on crates.io `gpui` 0.3 and `gpui-kit` under separate names still
 compile. Template handlers that need `Window` / `App` register
-`rangular::gpui::on_action`. Requires `features = ["gpui"]`.
+`rangular::gpui::on_action`. Bound `[id]="…"` sets the GPUI element id from the
+host (inside `@for`, the track key is appended) so side-by-side controls do not
+share tooltip or hover state. Requires `features = ["gpui"]`.
 
 You do **not** need Leptos, `web-sys`, or Trunk for a GPUI-only app.
 

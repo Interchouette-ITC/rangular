@@ -164,7 +164,11 @@ fn parse_color_function(raw: &str) -> Option<u32> {
             parse_rgb_channel(parts[2])?,
         ],
         "hsl" | "hsla" => hsl_to_rgb(
-            parts[0].strip_suffix("deg").unwrap_or(parts[0]).parse().ok()?,
+            parts[0]
+                .strip_suffix("deg")
+                .unwrap_or(parts[0])
+                .parse()
+                .ok()?,
             parse_percent_fraction(parts[1])?,
             parse_percent_fraction(parts[2])?,
         )?,
@@ -221,7 +225,11 @@ fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> Option<[u32; 3]> {
         _ => (chroma, 0., second),
     };
     let base = lightness - chroma / 2.;
-    Some([unit_byte(r + base)?, unit_byte(g + base)?, unit_byte(b + base)?])
+    Some([
+        unit_byte(r + base)?,
+        unit_byte(g + base)?,
+        unit_byte(b + base)?,
+    ])
 }
 
 /// Parse hex / named CSS colors; unrecognized input yields `0` (not gray).

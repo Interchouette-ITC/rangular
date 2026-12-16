@@ -801,6 +801,9 @@ fn attach_element_id(
             quote! { #chain.id(#id_lit) }
         };
     }
+    if let Some(id) = bound_element_id(attrs, scope, hoist) {
+        return quote! { #chain.id(#id) };
+    }
     if !needs_id {
         return chain;
     }
@@ -845,6 +848,23 @@ fn element_kind(tag: &str, input_type: &str) -> ElementKind {
     }
 }
 
+/// `[id]="expr"`: the host value, namespaced with the track key inside `@for`.
+/// Child ids are scoped under it, so repeated component roots stay distinct.
+fn bound_element_id(
+    attrs: &[Attr],
+    scope: &Scope<'_>,
+    hoist: &mut HoistState,
+) -> Option<TokenStream> {
+    let ex = hoist.hoist_expr(bound_prop_expr(attrs, "id")?);
+    let loop_scope = scope_loop(scope);
+    let value = quote! { host.prop_str_scoped(&#ex, #loop_scope) };
+    Some(if scope.loop_item.is_some() {
+        quote! { format!("{}-{}", #value, __rangular_track) }
+    } else {
+        value
+    })
+}
+
 fn native_control_id(
     attrs: &[Attr],
     tag: &str,
@@ -858,6 +878,9 @@ fn native_control_id(
         } else {
             quote! { #id }
         };
+    }
+    if let Some(id) = bound_element_id(attrs, scope, hoist) {
+        return id;
     }
     let n = hoist.next_element_id_index();
     let prefix = Literal::string(tag);
@@ -1978,6 +2001,8 @@ fn prop_binding_tokens(name: &str, expr: &Expr, ctx: &mut PropBindCtx<'_>) -> Op
         return Some(tokens);
     }
     match name {
+        // Handled by `attach_element_id` / `native_control_id`.
+        "id" => Some(TokenStream::new()),
         "disabled" => {
             let ex = ctx
                 .disabled_ex
@@ -2600,6 +2625,33 @@ mod tests {
             "projection-only shell should not require host reads:\n{}",
             out.code
         );
+    }
+
+    #[test]
+    fn bound_id_names_divs_controls_and_loop_rows() {
+        let src = r#"<div [id]="key" title="Tip"><button [id]="key + '-go'">Go</button></div>
+@for (row of rows; track row) { <span [id]="row" (click)="pick(row)">x</span> }"#;
+        let parsed = parse(src, "ids.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "ids_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        let compact = out.code.replace(' ', "");
+        assert!(
+            compact.contains(".id(host.prop_str_scoped("),
+            "div id must come from the host:\n{}",
+            out.code
+        );
+        assert!(
+            compact.contains("Button::new(host.prop_str_scoped("),
+            "kit control id must come from the host:\n{}",
+            out.code
+        );
+        assert!(
+            compact.contains("format!(\"{}-{}\",host.prop_str_scoped("),
+            "loop ids keep the track suffix:\n{}",
+            out.code
+        );
+        assert!(!compact.contains("\"rangular-div-"), "{}", out.code);
     }
 
     #[test]
