@@ -918,6 +918,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rgba_and_hsl_hue_sectors() {
+        assert_eq!(parse_style_color_rgba("#12345"), None);
+        assert_eq!(parse_style_color_rgba("xyz(1, 2, 3)"), None);
+        assert_eq!(parse_percent_fraction("0.5"), Some(0.5));
+        assert!(hsl_to_rgb(f32::NAN, 0.5, 0.5).is_none());
+        // Hue sectors 3 / 4 / 5 (and wrap) for hsl_to_rgb arms.
+        assert_eq!(
+            parse_style_color_rgba("hsl(180deg 100% 50%)"),
+            Some(0x00ff_ffff)
+        );
+        assert_eq!(
+            parse_style_color_rgba("hsla(240, 100%, 50%, 1)"),
+            Some(0x0000_ffff)
+        );
+        assert_eq!(
+            parse_style_color_rgba("hsl(300 100% 50%)"),
+            Some(0xff00_ffff)
+        );
+        assert_eq!(
+            parse_style_color_rgba("hsl(360 100% 50%)"),
+            Some(0xff00_00ff)
+        );
+    }
+
     #[derive(Default)]
     struct Probe {
         visible: bool,
@@ -959,6 +984,17 @@ mod tests {
                 _ => Err(HostError::UnknownMember(name.into())),
             }
         }
+    }
+
+    #[test]
+    fn action_hook_slot_roundtrip() {
+        let host = GpuiHost::new(Probe::default());
+        assert!(host.action_hook().is_none());
+        host.set_action_hook(Some(std::rc::Rc::new(7_u8)));
+        let hook = host.action_hook().expect("hook");
+        assert_eq!(*hook.downcast_ref::<u8>().expect("u8"), 7);
+        host.set_action_hook(None);
+        assert!(host.action_hook().is_none());
     }
 
     #[test]

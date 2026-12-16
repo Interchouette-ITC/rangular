@@ -3735,6 +3735,126 @@ mod tests {
     }
 
     #[test]
+    fn kit_static_props_bound_props_and_label_rules() {
+        let parsed = parse(
+            r#"
+            <button disabled loading label="Go" icon="Search" size="md" title="Tip"></button>
+            <button size="xs" icon="Check">{{ caption }} more</button>
+            <button [label]="caption" [icon]="iconName" [size]="btnSize"></button>
+            <button label="Go">child</button>
+            <switch checked label="On" size="lg" [checked]="used"></switch>
+            <switch size="huge" [checked]="used"></switch>
+            @for (row of rows; track row) {
+              <button id="row-go" icon="Plus">Go</button>
+            }
+            "#,
+            "kit-static.html",
+        );
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "kit_static_view");
+        let compact = out.code.replace([' ', '\n'], "");
+        assert!(
+            compact.contains(".disabled(true)") && compact.contains(".loading(true)"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains(".label(\"Go\")") && compact.contains("IconName::Search"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains("Size::Medium")
+                && compact.contains("Size::XSmall")
+                && compact.contains("Size::Large"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains(".label([") && compact.contains("host.prop_str_scoped"),
+            "text+interpolation label: {}",
+            out.code
+        );
+        assert!(
+            compact.contains(".label(host.prop_str_scoped")
+                && compact.contains("rangular::gpui::icon_name")
+                && compact.contains("rangular::gpui::control_size"),
+            "{}",
+            out.code
+        );
+        assert!(
+            compact.contains("rangular::gpui::title_tooltip(String::from"),
+            "{}",
+            out.code
+        );
+        assert!(compact.contains(".checked(true)"), "{}", out.code);
+        assert!(
+            compact.contains("format!(\"{}-{}\",\"row-go\",__rangular_track)"),
+            "{}",
+            out.code
+        );
+        assert!(
+            out.issues.iter().any(|issue| {
+                issue.code == "RANG411"
+                    && issue.message.contains("label attribute with child content")
+            }),
+            "{:?}",
+            out.issues
+        );
+        assert!(
+            out.issues.iter().any(|issue| {
+                issue.code == "RANG411" && issue.message.contains("unsupported size `huge`")
+            }),
+            "{:?}",
+            out.issues
+        );
+    }
+
+    #[test]
+    fn kit_icon_name_table_covers_known_variants() {
+        let icons = [
+            "Check",
+            "ChevronDown",
+            "ChevronLeft",
+            "ChevronRight",
+            "ChevronUp",
+            "ChevronsUpDown",
+            "CircleAlert",
+            "CircleX",
+            "Close",
+            "Copy",
+            "Delete",
+            "ExternalLink",
+            "Github",
+            "Heart",
+            "Loader",
+            "Moon",
+            "Plus",
+            "Search",
+            "SortAscending",
+            "SortDescending",
+            "Sun",
+            "User",
+        ];
+        let src = icons
+            .iter()
+            .map(|name| format!(r#"<button icon="{name}">x</button>"#))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let parsed = parse(&src, "icons.html");
+        assert!(parsed.ok(), "{:?}", parsed.diagnostics);
+        let out = emit_gpui(&parsed.template, "icons_view");
+        assert!(out.ok(), "{:?}", out.issues);
+        for name in icons {
+            assert!(
+                out.code.contains(&format!("IconName::{name}")),
+                "missing {name}: {}",
+                out.code
+            );
+        }
+    }
+
+    #[test]
     fn mapped_interaction_pseudos_do_not_report_rang324() {
         let parsed = parse("<div class=\"row\"></div>", "hover.html");
         let sheet = compile_scss_to_gpui(
