@@ -287,15 +287,14 @@ pub fn report_unmapped_interaction_decls(
             continue;
         }
         // `z-index` returns `Some(empty)` from `decl_tokens` and is handled above.
-        match decl_tokens(decl) {
-            None => issues.push(crate::error::AotIssue::error(
+        if decl_tokens(decl).is_none() {
+            issues.push(crate::error::AotIssue::error(
                 "RANG324",
                 format!(
                     "GPUI style: no mapping for `{}: {}`",
                     decl.property, decl.value
                 ),
-            )),
-            Some(_) => {}
+            ));
         }
     }
 }
