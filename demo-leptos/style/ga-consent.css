@@ -1,0 +1,72 @@
+/* Ferris cookie banner, same look as the interchouette.net consent banner. */
+.consent {
+  position: fixed;
+  left: max(0.85rem, env(safe-area-inset-left));
+  bottom: max(0.85rem, env(safe-area-inset-bottom));
+  right: auto;
+  z-index: 1080;
+  box-sizing: border-box;
+  width: calc(100% - 1.7rem);
+  max-width: 22rem;
+  padding: 0.95rem 1rem 0.85rem;
+  overflow: hidden;
+  border-radius: 0.85rem;
+  background: #fff;
+  color: #444;
+  font-family: 'Montserrat', 'IBM Plex Sans', sans-serif;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  box-shadow: 0 8px 16px 0 rgba(0, 0, 0, 0.35);
+}
+.consent__joke {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0 0 0.45rem;
+  color: #27084e;
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+.consent__ferris {
+  width: 1.75rem;
+  height: auto;
+  flex-shrink: 0;
+  image-rendering: pixelated;
+}
+.consent__body {
+  margin: 0 0 0.75rem;
+  color: #555;
+}
+.consent__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  justify-content: flex-end;
+  align-items: center;
+}
+.consent__btn {
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 0.45rem 0.9rem;
+  height: 2.15rem;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.consent__btn--ghost {
+  background: #efeaf7;
+  color: #27084e;
+}
+.consent__btn--primary {
+  background: #27084e;
+  color: #fff;
+}
+.consent__btn:hover {
+  filter: brightness(1.05);
+}
