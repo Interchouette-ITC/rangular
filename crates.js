@@ -1,2 +1,2 @@
-window.ALL_CRATES = ["rangular","rangular_aot","rangular_build","rangular_css","rangular_expr","rangular_host","rangular_macros","rangular_parser","rangular_runtime"];
-//{"start":21,"fragment_lengths":[10,15,17,15,16,16,18,18,19]}
+window.ALL_CRATES = [{"c":"rangular"},{"c":"rangular_aot"},{"c":"rangular_build"},{"c":"rangular_css"},{"c":"rangular_expr"},{"c":"rangular_host"},{"c":"rangular_macros"},{"c":"rangular_parser"},{"c":"rangular_runtime"}];
+//{"start":21,"fragment_lengths":[16,21,23,21,22,22,24,24,25]}
