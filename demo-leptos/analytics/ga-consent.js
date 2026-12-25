@@ -156,10 +156,14 @@
       return;
     }
     lastPath = path;
+    // Capture the route now: a later history change in the same task must not
+    // rewrite the page_view that was scheduled for this route.
+    var pagePath = path;
+    var pageLocation = window.location.href;
     window.setTimeout(function () {
       window.gtag('event', 'page_view', {
-        page_path: currentPath(),
-        page_location: window.location.href,
+        page_path: pagePath,
+        page_location: pageLocation,
         page_title: document.title,
         site_section: GA_SITE_SECTION,
       });
